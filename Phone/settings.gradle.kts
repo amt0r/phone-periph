@@ -24,4 +24,6 @@ dependencyResolutionManagement {
 
 rootProject.name = "PhonePeriph"
 include(":app")
+include(":protocol")
+project(":protocol").projectDir = file("../android/protocol")
  

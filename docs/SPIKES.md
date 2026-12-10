@@ -17,6 +17,13 @@ Validation log for real-device and OS-level assumptions on **OnePlus 11 (Android
 
 ---
 
+## Stage 1 — Protocol Only (No Sockets / No Device Spikes Yet)
+- **Status:** Stage 1 implemented pure protocol framing, control JSON, mutual-auth HMAC, HID/audio payload helpers, and shared `protocol-vectors/` only (no sockets or UI).
+- **Result:** PASS (host unit tests only — Kotlin JVM `:protocol:test` + `:app:testDebugUnitTest` and .NET 8 `PhonePeriph.Protocol.Tests` all pass against `protocol-vectors/`).
+- **Notes:** Transport and real-device spikes `S1`–`S7` (including `S5` USB tethering and `S6` Wi-Fi vs USB latency/drift) remain open for Stage 2+ when sockets and device services are introduced.
+
+---
+
 ## S1 — Mic foreground-service lifecycle on Android 16
 - **Hypothesis:** 
 - **Setup:** 

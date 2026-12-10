@@ -1,0 +1,60 @@
+{
+  "mouse": [
+    {
+      "name": "neutral",
+      "dx": 0,
+      "dy": 0,
+      "wheel": 0,
+      "buttonsMask": 0,
+      "payloadHex": "00000000000000"
+    },
+    {
+      "name": "negative_and_buttons",
+      "dx": -12,
+      "dy": 340,
+      "wheel": -120,
+      "buttonsMask": 5,
+      "payloadHex": "f4ff540188ff05"
+    },
+    {
+      "name": "extremes",
+      "dx": -32768,
+      "dy": 32767,
+      "wheel": 32767,
+      "buttonsMask": 7,
+      "payloadHex": "0080ff7fff7f07"
+    }
+  ],
+  "keyboard": [
+    {
+      "name": "text_ascii",
+      "op": 1,
+      "text": "Hello",
+      "payloadHex": "0148656c6c6f"
+    },
+    {
+      "name": "text_utf8",
+      "op": 1,
+      "text": "Привіт!",
+      "payloadHex": "01d09fd180d0b8d0b2d196d18221"
+    },
+    {
+      "name": "key_down_enter",
+      "op": 2,
+      "virtualKeyCode": 13,
+      "payloadHex": "020d00"
+    },
+    {
+      "name": "key_up_f12",
+      "op": 3,
+      "virtualKeyCode": 123,
+      "payloadHex": "037b00"
+    },
+    {
+      "name": "unknown_op",
+      "op": 99,
+      "rawDataHex": "aabb",
+      "payloadHex": "63aabb"
+    }
+  ]
+}

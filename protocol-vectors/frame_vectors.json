@@ -1,0 +1,97 @@
+{
+  "maxPayloadLength": 1048576,
+  "valid": [
+    {
+      "name": "control_ping_worked_example",
+      "description": "Worked example from docs/PROTOCOL.md",
+      "channel": 0,
+      "kind": 0,
+      "flags": 0,
+      "timestampUs": "1000000",
+      "payloadHex": "7b2274223a2250696e67222c226964223a34327d",
+      "frameHex": "140000000000000040420f00000000007b2274223a2250696e67222c226964223a34327d"
+    },
+    {
+      "name": "mic_silence_gap_empty",
+      "description": "Audio gap/silence marker with empty payload",
+      "channel": 1,
+      "kind": 0,
+      "flags": 1,
+      "timestampUs": "20000",
+      "payloadHex": "",
+      "frameHex": "0000000001000100204e000000000000"
+    },
+    {
+      "name": "pc_audio_pcm16_snippet",
+      "description": "PCM16 LE stereo/snippet payload",
+      "channel": 2,
+      "kind": 0,
+      "flags": 0,
+      "timestampUs": "40000",
+      "payloadHex": "0000e80318fcff7f",
+      "frameHex": "0800000002000000409c0000000000000000e80318fcff7f"
+    },
+    {
+      "name": "mouse_move_wheel_buttons",
+      "description": "Mouse relative delta, wheel, left+middle buttons",
+      "channel": 4,
+      "kind": 0,
+      "flags": 0,
+      "timestampUs": "123456789",
+      "payloadHex": "f4ff540188ff05",
+      "frameHex": "070000000400000015cd5b0700000000f4ff540188ff05"
+    },
+    {
+      "name": "keyboard_utf8_text",
+      "description": "Keyboard UTF-8 multi-byte text event",
+      "channel": 5,
+      "kind": 0,
+      "flags": 0,
+      "timestampUs": "987654321",
+      "payloadHex": "01d09fd180d0b8d0b2d196d18221",
+      "frameHex": "0e00000005000000b168de3a0000000001d09fd180d0b8d0b2d196d18221"
+    },
+    {
+      "name": "keyboard_key_down_enter",
+      "description": "Keyboard keyDown VK_RETURN (0x0D)",
+      "channel": 5,
+      "kind": 0,
+      "flags": 0,
+      "timestampUs": "987654999",
+      "payloadHex": "020d00",
+      "frameHex": "0300000005000000576bde3a00000000020d00"
+    },
+    {
+      "name": "unknown_channel_video_reserved",
+      "description": "Reserved channel 16 must frame-decode cleanly",
+      "channel": 16,
+      "kind": 0,
+      "flags": 0,
+      "timestampUs": "555",
+      "payloadHex": "deadbeef",
+      "frameHex": "04000000100000002b02000000000000deadbeef"
+    },
+    {
+      "name": "high_unsigned_values",
+      "description": "Max u8/u16 and high-bit u64 timestamp",
+      "channel": 255,
+      "kind": 255,
+      "flags": 65535,
+      "timestampUs": "9223372036854775809",
+      "payloadHex": "010203",
+      "frameHex": "03000000ffffffff0100000000000080010203"
+    }
+  ],
+  "oversizeHeaders": [
+    {
+      "name": "one_byte_over_1mib",
+      "payloadLength": 1048577,
+      "headerHex": "01001000000000000000000000000000"
+    },
+    {
+      "name": "u32_max",
+      "payloadLength": 4294967295,
+      "headerHex": "ffffffff000000000000000000000000"
+    }
+  ]
+}

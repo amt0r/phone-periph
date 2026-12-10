@@ -1,0 +1,117 @@
+{
+  "valid": [
+    {
+      "name": "hello_pc",
+      "expectedType": "Hello",
+      "json": "{\"t\":\"Hello\",\"v\":1,\"deviceId\":\"pc-win11-01\",\"deviceName\":\"Workstation\",\"nonce\":\"EBESExQVFhcYGRobHB0eHw==\",\"caps\":[\"mic\",\"pcAudio\",\"phoneAudio\",\"mouse\",\"keyboard\"]}",
+      "roundtrip": true
+    },
+    {
+      "name": "auth_proof",
+      "expectedType": "AuthProof",
+      "json": "{\"t\":\"AuthProof\",\"proof\":\"NrwVenTWFU4zI+b7ttGaAycosZuGrJ0qK5TB1G7WTRE=\"}",
+      "roundtrip": true
+    },
+    {
+      "name": "auth_ok",
+      "expectedType": "AuthOk",
+      "json": "{\"t\":\"AuthOk\"}",
+      "roundtrip": true
+    },
+    {
+      "name": "auth_fail",
+      "expectedType": "AuthFail",
+      "json": "{\"t\":\"AuthFail\",\"reason\":\"invalid_proof\"}",
+      "roundtrip": true
+    },
+    {
+      "name": "ping",
+      "expectedType": "Ping",
+      "json": "{\"t\":\"Ping\",\"id\":42}",
+      "roundtrip": true
+    },
+    {
+      "name": "pong",
+      "expectedType": "Pong",
+      "json": "{\"t\":\"Pong\",\"id\":42}",
+      "roundtrip": true
+    },
+    {
+      "name": "start_feature_mic",
+      "expectedType": "StartFeature",
+      "json": "{\"t\":\"StartFeature\",\"feature\":\"mic\",\"params\":{\"sampleRate\":48000,\"channels\":1,\"codec\":\"pcm16\"}}",
+      "roundtrip": true
+    },
+    {
+      "name": "stop_feature_mic",
+      "expectedType": "StopFeature",
+      "json": "{\"t\":\"StopFeature\",\"feature\":\"mic\"}",
+      "roundtrip": true
+    },
+    {
+      "name": "feature_state_running",
+      "expectedType": "FeatureState",
+      "json": "{\"t\":\"FeatureState\",\"feature\":\"mic\",\"state\":\"running\",\"detail\":\"48kHz mono\"}",
+      "roundtrip": true
+    },
+    {
+      "name": "feature_state_no_detail",
+      "expectedType": "FeatureState",
+      "json": "{\"t\":\"FeatureState\",\"feature\":\"mouse\",\"state\":\"stopped\"}",
+      "roundtrip": false
+    },
+    {
+      "name": "settings",
+      "expectedType": "Settings",
+      "json": "{\"t\":\"Settings\",\"version\":7,\"updatedBy\":\"pc-win11-01\",\"doc\":{\"micGainDb\":0,\"airMouseSensitivity\":1.25,\"autoConnect\":true}}",
+      "roundtrip": true
+    },
+    {
+      "name": "bye",
+      "expectedType": "Bye",
+      "json": "{\"t\":\"Bye\",\"reason\":\"user_disconnect\"}",
+      "roundtrip": true
+    },
+    {
+      "name": "unknown_fields_ignored",
+      "expectedType": "Pong",
+      "json": "{\"t\":\"Pong\",\"id\":99,\"futureFlag\":true,\"nested\":{\"k\":\"v\"}}",
+      "roundtrip": false
+    },
+    {
+      "name": "out_of_order_discriminator",
+      "expectedType": "Ping",
+      "json": "{\"id\":123,\"extra\":\"ignored\",\"t\":\"Ping\"}",
+      "roundtrip": false
+    },
+    {
+      "name": "unknown_type",
+      "expectedType": "Unknown",
+      "unknownTypeName": "FutureVideoStats",
+      "json": "{\"t\":\"FutureVideoStats\",\"fps\":60}",
+      "roundtrip": false
+    }
+  ],
+  "invalid": [
+    {
+      "name": "not_json_object",
+      "json": "[1,2,3]"
+    },
+    {
+      "name": "missing_t",
+      "json": "{\"id\":1}"
+    },
+    {
+      "name": "non_string_t",
+      "json": "{\"t\":123}"
+    },
+    {
+      "name": "malformed_json",
+      "json": "{bad"
+    },
+    {
+      "name": "missing_required_field",
+      "json": "{\"t\":\"Ping\"}"
+    }
+  ]
+}

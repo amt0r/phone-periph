@@ -1,0 +1,33 @@
+{
+  "domain": "phoneperiph-v1",
+  "vectors": [
+    {
+      "name": "worked_example_ascii",
+      "secretBase64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+      "secretHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "nonceABase64": "EBESExQVFhcYGRobHB0eHw==",
+      "nonceAHex": "101112131415161718191a1b1c1d1e1f",
+      "nonceBBase64": "ICEiIyQlJicoKSorLC0uLw==",
+      "nonceBHex": "202122232425262728292a2b2c2d2e2f",
+      "deviceIdA": "pc-win11-01",
+      "deviceIdB": "phone-op11-01",
+      "expectedInputHex": "70686f6e657065726970682d7631101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f70632d77696e31312d303170686f6e652d6f7031312d3031",
+      "expectedProofHex": "36bc157a74d6154e3323e6fbb6d19a032728b19b86ac9d2a2b94c1d46ed64d11",
+      "expectedProofBase64": "NrwVenTWFU4zI+b7ttGaAycosZuGrJ0qK5TB1G7WTRE="
+    },
+    {
+      "name": "utf8_device_ids_high_bytes",
+      "secretBase64": "//79/Pv6+fj39vX08/Lx8O/u7ezr6uno5+bl5OPi4eA=",
+      "secretHex": "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0",
+      "nonceABase64": "obLD1OX2BxgpOktcbX6PkA==",
+      "nonceAHex": "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+      "nonceBBase64": "AP+AfxEiM0RVZneImaq7zA==",
+      "nonceBHex": "00ff807f112233445566778899aabbcc",
+      "deviceIdA": "ПК-Київ-1",
+      "deviceIdB": "OnePlus-11-🇺🇦",
+      "expectedInputHex": "70686f6e657065726970682d7631a1b2c3d4e5f60718293a4b5c6d7e8f9000ff807f112233445566778899aabbccd09fd09a2dd09ad0b8d197d0b22d314f6e65506c75732d31312df09f87baf09f87a6",
+      "expectedProofHex": "b623a77515898b022657b203819df7e8b9f142c0e843730e943bffb454b18c0e",
+      "expectedProofBase64": "tiOndRWJiwImV7IDgZ336LnxQsDoQ3MOlDv/tFSxjA4="
+    }
+  ]
+}
