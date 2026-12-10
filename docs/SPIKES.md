@@ -62,23 +62,26 @@ Validation log for real-device and OS-level assumptions on **OnePlus 11 (Android
 
 ## S5 — USB tethering auto-detection on OnePlus
 - **Hypothesis:** Enabling USB tethering on OnePlus 11 creates a `rndis0` / `ncm*` IPv4 interface visible in `NetworkInterfaceEnumerator` and reachable from Windows 11.
-- **Setup:** OnePlus 11 (`CPH2447`, Android 16 / OxygenOS 16) connected via USB to Windows 11 PC (`tun0` / `vgate0` VPN interfaces active on phone).
-- **Procedure:** Attempted to toggle USB tethering on in Android Settings while testing Stage 3 link.
-- **Result:** FAIL *(device OS refused to enable USB tethering)*
-- **Numbers:** N/A
-- **Notes:** Phone displayed `"failed to turn on usb tethering"`. Local interfaces observed on phone via **Refresh IPs**: `tun0=172.31.226.250`, `vgate0=172.30.226.250`, `wlan0=192.168.0.104`, `rmnet_data2=10.157.179.249`.
-- **Fallback:** Use LAN Wi-Fi (`wlan0`) for MVP; retry USB tethering later with VPN (`tun0`/`vgate0`) disabled, USB debugging/data cable verified, and Windows RNDIS driver checked in Device Manager.
+- **Setup:** OnePlus 11 (`CPH2447`, Android 16 / OxygenOS 16) connected via USB to Windows 11 PC.
+- **Procedure:**
+  1. Attempted to toggle USB tethering on while PhonePeriph was running -> failed with `"failed to turn on usb tethering"`.
+  2. Force-stopped PhonePeriph, enabled USB tethering (assigned `10.245.127.5`), then relaunched PhonePeriph and started `LinkService`.
+  3. Set `phoneHost` to `10.245.127.5` in `config.json` and launched `PhonePeriph.Agent.exe`.
+- **Result:** PARTIAL *(USB tethering link works cleanly once enabled, but OxygenOS 16 blocks enabling USB tethering while PhonePeriph is alive)*
+- **Numbers:** Phone USB tether IP: `10.245.127.5:47800`; handshake + auth completed in ~55 ms (`01:44:52.271` -> `01:44:52.326`).
+- **Notes:** While PhonePeriph is running in memory, Android Settings fails with `"failed to turn on usb tethering"`. Force-stopping PhonePeriph allows USB tethering to turn on immediately, after which PhonePeriph can be launched and connects over `10.245.127.5:47800`.
+- **Fallback:** Enable USB tethering *before* launching PhonePeriph (or force-stop PhonePeriph before toggling USB tethering), or use LAN Wi-Fi (`wlan0`).
 
 ## S6 — Latency and clock drift Wi-Fi vs USB
-- **Hypothesis:** TCP link over LAN Wi-Fi (`wlan0`) achieves stable low-jitter RTT suitable for audio/HID prototyping, while USB tethering can be compared once enabled.
-- **Setup:** OnePlus 11 (`CPH2447`, `wlan0=192.168.0.104`) <-> Windows 11 PC (`PhonePeriph.Agent.exe`) over LAN Wi-Fi, 1 s Ping/Pong, 60 s sliding window.
-- **Procedure:** Connected PC `ConnectionManager` to `192.168.0.104:47800`, observed 5 s RTT logs on both sides over 60+ seconds.
-- **Result:** PARTIAL *(Wi-Fi PASS; USB tethering pending S5)*
+- **Hypothesis:** USB tethering provides significantly lower latency and tighter p95 tail than LAN Wi-Fi.
+- **Setup:** OnePlus 11 (`CPH2447`) <-> Windows 11 PC (`PhonePeriph.Agent.exe`), 1 s Ping/Pong, 60 s sliding window.
+- **Procedure:** Measured RTT logs over LAN Wi-Fi (`192.168.0.104:47800`) and USB tethering (`10.245.127.5:47800`).
+- **Result:** PASS *(both transports verified on real hardware)*
 - **Numbers:**
-  - **PC (`ProtocolSession`):** `n=60`, `last=13.10–25.91 ms`, `ewma=21.33–49.54 ms`, `p50=18.21–22.08 ms`, `p95=65.09–97.41 ms`.
-  - **Phone (`ProtocolSession`):** `n=29..39`, `last=16.50–20.22 ms`, `ewma=24.84–37.95 ms`, `p50=18.90–19.64 ms`, `p95=71.95 ms`.
-- **Notes:** Wi-Fi median RTT is ~19–22 ms with occasional ~72–97 ms p95 spikes.
-- **Fallback:** Continue over Wi-Fi (`wlan0`); tune jitter buffer for ~20 ms p50 / ~97 ms p95 until USB tethering (S5) is resolved.
+  - **LAN Wi-Fi (`192.168.0.104:47800`, PC `ProtocolSession`):** `n=60`, `last=13.10–25.91 ms`, `ewma=21.33–49.54 ms`, `p50=18.21–22.08 ms`, `p95=65.09–97.41 ms` (Phone: `p50=18.90–19.64 ms`, `p95=71.95 ms`).
+  - **USB Tethering (`10.245.127.5:47800`, PC `ProtocolSession`):** `n=4..9`, `last=12.62–13.11 ms`, `ewma=10.21–10.54 ms`, `p50=9.35–12.04 ms`, `p95=13.11–14.84 ms`.
+- **Notes:** USB tethering cuts median RTT roughly in half (~9–12 ms vs ~19–22 ms) and reduces p95 tail latency by ~5–6x (~13–15 ms vs ~65–97 ms).
+- **Fallback:** Use Wi-Fi (`wlan0`) when USB tethering cannot be toggled without force-stopping the app.
 
 ## S7 — OxygenOS background killing and post-reboot behavior
 - **Hypothesis:** `LinkService` started with base foreground service type `connectedDevice` (plus `WIFI_MODE_FULL_LOW_LATENCY` and `PARTIAL_WAKE_LOCK`) stays alive across screen-off on OnePlus 11 / OxygenOS 16 once background activity is allowed, and `BootReceiver` can start `LinkService` on `BOOT_COMPLETED` because `connectedDevice` is exempt from Android 15/16 boot-start FGS blocks when `CHANGE_WIFI_MULTICAST_STATE` is declared.
