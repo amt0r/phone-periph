@@ -87,8 +87,9 @@ Validation log for real-device and OS-level assumptions on **OnePlus 11 (Android
   3. Entered `host` (`192.168.1.50`) and `secret` (`mvp-secret-123`), ran `adb shell am force-stop com.phoneperiph`, relaunched `MainActivity`, and checked Room persistence.
   4. Inspected OxygenOS Settings via `ACTION_APPLICATION_DETAILS_SETTINGS` and `uiautomator dump` to verify exact menu labels.
   5. Attempted `adb shell am broadcast -a android.intent.action.BOOT_COMPLETED -n com.phoneperiph/.service.BootReceiver`.
-- **Result:** PARTIAL *(core service, locks, FGS type, and Room persistence verified on device; 10-minute screen-off endurance and real post-reboot `BOOT_COMPLETED` require manual human check because wireless ADB disconnects on reboot and shell `uid=2000` cannot forge protected `BOOT_COMPLETED`)*
+- **Result:** PASS *(verified on real OnePlus 11 / Android 16 / OxygenOS 16: `LinkService` survived 10-minute screen-off with continuous 15s `HEARTBEAT`s, and `BootReceiver` automatically started `LinkService` with `connectedDevice` FGS type after a real device reboot)*
 - **Numbers / Observed Outputs:**
+  - **Post-reboot `BOOT_COMPLETED`:** After rebooting the OnePlus 11 (with `Allow background activity` enabled), `PhonePeriph LinkService` notification appeared automatically; `dumpsys activity services com.phoneperiph` confirmed `isForeground=true foregroundId=1001 types=0x00000010` (`connectedDevice` only), `batteryOptIgnored=true`, `wifiLock=true(WIFI_MODE_FULL_LOW_LATENCY)`, `wakeLock=true(PARTIAL_WAKE_LOCK)`, and continuous `HEARTBEAT`s (`uptime=180s..240s+`).
   - `dumpsys activity services com.phoneperiph`: `isForeground=true foregroundId=1001 types=0x00000010` (`connectedDevice` only; `microphone` and `mediaProjection` declared in manifest but not active at start).
   - `dumpsys wifi`: `WifiLock{PhonePeriph:WifiLowLatencyLock type=4 uid=1000 workSource=WorkSource{10401 com.phoneperiph}}`, `is_low_latency_activated=true`.
   - `dumpsys power`: `PARTIAL_WAKE_LOCK 'PhonePeriph:PartialWakeLock' ACQ=... (uid=10401)`.
