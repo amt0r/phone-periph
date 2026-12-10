@@ -1,0 +1,120 @@
+package com.phoneperiph.data
+
+import kotlinx.coroutines.flow.Flow
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Extension seam for shared/local application settings synchronized with protocol `Settings` messages.
+ */
+interface SettingsStore {
+    val settings: Flow<AppSettingsEntity?>
+    suspend fun getSettings(): AppSettingsEntity
+    suspend fun saveSettings(version: Long, json: String)
+}
+
+@Serializable
+data class LocalAppConfig(
+    val host: String = "",
+    val autoStartOnBoot: Boolean = true
+)
+
+@Singleton
+class RoomSettingsStore @Inject constructor(
+    private val appSettingsDao: AppSettingsDao,
+    private val logBuffer: LogBuffer
+) : SettingsStore {
+    private val jsonFormat = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+    override val settings: Flow<AppSettingsEntity?> = appSettingsDao.observe()
+
+    override suspend fun getSettings(): AppSettingsEntity {
+        return appSettingsDao.get() ?: AppSettingsEntity(
+            id = 1,
+            version = 1L,
+            json = jsonFormat.encodeToString(LocalAppConfig())
+        ).also { initial ->
+            appSettingsDao.upsert(initial)
+            logBuffer.i(TAG, "Initialized AppSettingsEntity v=${initial.version}")
+        }
+    }
+
+    override suspend fun saveSettings(version: Long, json: String) {
+        val entity = AppSettingsEntity(id = 1, version = version, json = json)
+        appSettingsDao.upsert(entity)
+        logBuffer.d(TAG, "Saved AppSettingsEntity v=$version")
+    }
+
+    companion object {
+        private const val TAG = "SettingsStore"
+    }
+}
+
+@Singleton
+class LinkConfigRepository @Inject constructor(
+    private val pairedDeviceDao: PairedDeviceDao,
+    private val sessionLogDao: SessionLogDao,
+    private val settingsStore: SettingsStore,
+    private val logBuffer: LogBuffer
+) {
+    private val jsonFormat = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+    fun observeDefaultDevice(): Flow<PairedDevice?> = pairedDeviceDao.observeById(DEFAULT_DEVICE_ID)
+
+    fun observeRecentSessions(limit: Int = 20): Flow<List<SessionLog>> = sessionLogDao.observeRecent(limit)
+
+    suspend fun getDefaultDevice(): PairedDevice? = pairedDeviceDao.getById(DEFAULT_DEVICE_ID)
+
+    suspend fun saveHostAndSecret(host: String, secret: String) {
+        val existing = pairedDeviceDao.getById(DEFAULT_DEVICE_ID)
+        val updated = PairedDevice(
+            id = DEFAULT_DEVICE_ID,
+            name = existing?.name ?: DEFAULT_DEVICE_NAME,
+            secret = secret,
+            lastEndpoint = host,
+            lastTransport = existing?.lastTransport ?: "none",
+            lastSeen = System.currentTimeMillis()
+        )
+        pairedDeviceDao.upsert(updated)
+
+        val currentSettings = settingsStore.getSettings()
+        val parsed = runCatching {
+            jsonFormat.decodeFromString<LocalAppConfig>(currentSettings.json)
+        }.getOrDefault(LocalAppConfig())
+        if (parsed.host != host) {
+            val nextVersion = currentSettings.version + 1L
+            settingsStore.saveSettings(
+                version = nextVersion,
+                json = jsonFormat.encodeToString(parsed.copy(host = host))
+            )
+        }
+        logBuffer.i(TAG, "Persisted host='${host.ifBlank { "<empty>" }}' secretLen=${secret.length} to Room")
+    }
+
+    suspend fun recordServiceSessionStart(transport: String = "skeleton"): Long {
+        val id = sessionLogDao.insert(
+            SessionLog(
+                startedAt = System.currentTimeMillis(),
+                endedAt = null,
+                transport = transport,
+                avgRttMs = null
+            )
+        )
+        logBuffer.d(TAG, "Inserted SessionLog id=$id transport=$transport")
+        return id
+    }
+
+    suspend fun recordServiceSessionEnd(id: Long, avgRttMs: Double? = null) {
+        sessionLogDao.finishSession(id = id, endedAt = System.currentTimeMillis(), avgRttMs = avgRttMs)
+        logBuffer.d(TAG, "Closed SessionLog id=$id")
+    }
+
+    companion object {
+        const val DEFAULT_DEVICE_ID = "default"
+        const val DEFAULT_DEVICE_NAME = "Primary PC"
+        private const val TAG = "Repository"
+    }
+}

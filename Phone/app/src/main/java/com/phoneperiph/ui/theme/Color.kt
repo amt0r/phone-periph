@@ -1,4 +1,4 @@
-package com.example.phoneperiph.ui.theme
+package com.phoneperiph.ui.theme
 
 import androidx.compose.ui.graphics.Color
 

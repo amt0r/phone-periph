@@ -13,7 +13,7 @@ Target devices: **OnePlus 11 (Android 16, compileSdk/targetSdk 36)** and **Windo
 ```text
 .
 ├── AGENT.md             # Project charter, constraints, and working agreement
-├── README.md            # Repository map and stage list
+├── README.md            # Repository map, stage list, and manual test guide
 ├── .gitignore           # Android Studio & Visual Studio ignore rules
 ├── docs/
 │   ├── DECISIONS.md     # Architectural & API decisions log
@@ -26,15 +26,16 @@ Target devices: **OnePlus 11 (Android 16, compileSdk/targetSdk 36)** and **Windo
 │   ├── PhonePeriph.sln  # Windows .NET 8 solution
 │   ├── Protocol/        # PhonePeriph.Protocol (.NET 8 class library)
 │   └── Protocol.Tests/  # PhonePeriph.Protocol.Tests (xUnit suite)
-├── Phone/               # Android Studio Gradle root (includes :app and :protocol)
+├── Phone/               # Android Studio Gradle root (:app + :protocol)
 └── PC/                  # Reserved initial Windows placeholder directory
 ```
 
 ## Stage List
 
 - **Stage 0 — Scaffolding** *(done)*: Repo structure, docs stubs (`DECISIONS.md`, `PROTOCOL.md`, `SPIKES.md`), `.gitignore`, `README.md`, and git initialization.
-- **Stage 1 — Protocol Only** *(current)*: `docs/PROTOCOL.md` single source of truth, `protocol-vectors/` golden vectors, pure JVM `android/protocol` (`:protocol`), and `.NET 8` `windows/Protocol` (`PhonePeriph.Protocol`). No sockets, no UI.
-- **Stage 2 — Phone Mic -> PC Virtual Mic**: Transport layer + foreground service mic capture on Android 16 (S1, S7) and VB-Cable sink on Windows (S2).
+- **Stage 1 — Protocol Only** *(done)*: `docs/PROTOCOL.md` single source of truth, `protocol-vectors/` golden vectors, pure JVM `android/protocol` (`:protocol`), and `.NET 8` `windows/Protocol` (`PhonePeriph.Protocol`). No sockets, no UI.
+- **Stage 2A — Android Skeleton** *(current)*: `:app` in `Phone/` (`com.phoneperiph`) with Gradle version catalog (`compileSdk/targetSdk 36`, `minSdk 29`), Hilt + KSP, Room (`PairedDevice`, `AppSettingsEntity`, `SessionLog`), `LogBuffer` (2000-line `StateFlow` ring buffer), extension seams (`Transport`, `EndpointResolver`, `Feature`, `FeatureRegistry`, `AudioCaptureBackend`, `AudioCodec`, `SettingsStore`) + dummy `echo` feature, `LinkService` (`connectedDevice` base FGS type), `BootReceiver`, and plain Compose UI. No networking yet.
+- **Stage 2B — Phone Mic -> PC Virtual Mic**: Transport layer + mic capture on Android 16 (S1) and VB-Cable sink on Windows (S2).
 - **Stage 3 — PC Audio -> Phone Speaker**: Windows process loopback with exclusion (S4) and Android audio playback.
 - **Stage 4 — Phone Audio -> PC Speakers**: `AudioPlaybackCapture` (S3) and PC playback mixing.
 - **Stage 5 — Air Mouse & Keyboard (HID)**: Gyroscope air mouse and keyboard input from phone to PC.
@@ -42,14 +43,16 @@ Target devices: **OnePlus 11 (Android 16, compileSdk/targetSdk 36)** and **Windo
 
 ## How to Run and Manual Test
 
-Stage 1 implements the **wire protocol only** (no sockets, no UI). Both test suites verify byte-for-byte parity against the shared golden vectors in `protocol-vectors/`.
-
-### 1. Run Kotlin / Android Build & Protocol Tests
+### 1. Build & Test Android (`:protocol` and `:app`)
 From PowerShell (using Android Studio's JBR if `JAVA_HOME` is not set globally):
 ```powershell
 $env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
 cd Phone
 .\gradlew.bat :protocol:test :app:assembleDebug :app:testDebugUnitTest
+```
+Install on the OnePlus 11 (USB or Wireless Debugging):
+```powershell
+& "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" install -r app\build\outputs\apk\debug\app-debug.apk
 ```
 
 ### 2. Run Windows (.NET 8) Build & Protocol Tests
@@ -57,7 +60,23 @@ cd Phone
 dotnet test windows\PhonePeriph.sln
 ```
 
-### 3. Manual Verification Checklist (Human)
-1. Confirm both commands above pass with zero errors.
-2. Review [docs/PROTOCOL.md](docs/PROTOCOL.md) (including Section 9 byte-level worked example) and confirm it matches `protocol-vectors/*.json`.
-3. Confirm `android/protocol` has no Android dependencies in `android/protocol/build.gradle.kts`.
+### 3. OnePlus 11 (OxygenOS 16) Manual Background Setup
+Verified directly on **OnePlus 11 (`CPH2447`, OxygenOS `CPH2447_16.0.5.1302(EX01)`, Android 16)**:
+
+1. **Allow background activity:**
+   - Tap **Open battery settings** in PhonePeriph (opens **App info** -> **PhonePeriph**), or open **Settings** -> **Apps** -> **App management** -> **PhonePeriph**.
+   - Tap **Battery usage**.
+   - Under **Power consumption control**, change from *Smart mode (Recommended)* to **Allow background activity** (*"No restrictions on any background activity."*).
+2. **Prevent auto-hibernation when unused:**
+   - On **App info** -> **PhonePeriph**, toggle **Manage app if unused** to **Off**.
+3. **Allow auto-launch (if available on your OxygenOS build/region):**
+   - Check **Settings** -> **Apps** -> **App management** (or **Settings** -> **Battery** -> **More settings** / **Auto-launch** if present on your regional build) and enable PhonePeriph. *(Note: `CPH2447_16.0.5.1302(EX01)` exposes `Allow background activity` per-app; `StartupAppListActivity` is protected by `OPLUS_COMPONENT_SAFE` and not directly launchable from third-party apps.)*
+4. **Lock app in Recents:**
+   - Open PhonePeriph, swipe up from the bottom and hold to open **Recents**.
+   - Tap the three-dot/menu icon on the PhonePeriph card and select **Lock** (a padlock icon appears on the card) so "Close all" does not kill the process.
+
+### 4. Stage 2A Manual Verification Checklist (Human)
+1. **Permissions & UI:** Open PhonePeriph, tap **Grant permissions**, and allow Microphone (`RECORD_AUDIO`) and Notifications (`POST_NOTIFICATIONS`). Verify status line shows `Mic=true | Notif=true`.
+2. **Room persistence after force-stop:** Type a `Host` (e.g. `192.168.1.50`) and `Secret`, wait ~1 second, open Android **App info** -> **Force stop**, then relaunch PhonePeriph. Confirm `Host` and `Secret` are still populated and logged as `Loaded Room config`.
+3. **Service + 10-minute screen-off survival:** Tap **Start service**. Confirm notification appears (`PhonePeriph LinkService`), status line shows `Service: RUNNING | FGS: connectedDevice`, `Features: echo=Active`, `WifiLock: true (WIFI_MODE_FULL_LOW_LATENCY)`, `WakeLock: true (PARTIAL_WAKE_LOCK)`. Lock the screen for **10 minutes**, unlock, and check the scrolling log view for continuous 15-second `HEARTBEAT` entries and `SCREEN_OFF` / `SCREEN_ON` logs with no process restart.
+4. **Boot auto-start (S7):** With the service/app previously opened (not force-stopped), reboot the OnePlus 11, unlock, and check `adb logcat -d -s "PhonePeriph/BootReceiver:*" "PhonePeriph/LinkService:*"` (or check if the `PhonePeriph LinkService` notification started automatically). Record whether `BootReceiver` succeeded or threw an exception on your build in `docs/SPIKES.md` (S7).

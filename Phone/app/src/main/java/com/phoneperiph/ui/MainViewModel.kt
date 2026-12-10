@@ -1,0 +1,189 @@
+package com.phoneperiph.ui
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.phoneperiph.data.LinkConfigRepository
+import com.phoneperiph.data.LogBuffer
+import com.phoneperiph.feature.FeatureRegistry
+import com.phoneperiph.feature.FeatureState
+import com.phoneperiph.service.LinkService
+import com.phoneperiph.service.LinkServiceStatus
+import com.phoneperiph.service.LinkServiceStatusHolder
+import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import javax.inject.Inject
+
+data class PermissionSummary(
+    val recordAudioGranted: Boolean = false,
+    val postNotificationsGranted: Boolean = true
+)
+
+data class MainUiState(
+    val host: String = "",
+    val secret: String = "",
+    val serviceStatus: LinkServiceStatus = LinkServiceStatus(),
+    val featureStates: Map<String, FeatureState> = emptyMap(),
+    val permissionSummary: PermissionSummary = PermissionSummary(),
+    val logLines: List<String> = emptyList()
+)
+
+@HiltViewModel
+class MainViewModel @Inject constructor(
+    @param:ApplicationContext private val appContext: Context,
+    private val repository: LinkConfigRepository,
+    private val logBuffer: LogBuffer,
+    private val serviceStatusHolder: LinkServiceStatusHolder,
+    private val featureRegistry: FeatureRegistry
+) : ViewModel() {
+
+    private val hostInput = MutableStateFlow("")
+    private val secretInput = MutableStateFlow("")
+    private val permissionSummary = MutableStateFlow(readPermissions())
+
+    private var persistJob: Job? = null
+
+    val uiState: StateFlow<MainUiState> = combine(
+        hostInput,
+        secretInput,
+        serviceStatusHolder.status,
+        featureRegistry.states,
+        permissionSummary,
+        logBuffer.lines
+    ) { values ->
+        @Suppress("UNCHECKED_CAST")
+        MainUiState(
+            host = values[0] as String,
+            secret = values[1] as String,
+            serviceStatus = values[2] as LinkServiceStatus,
+            featureStates = values[3] as Map<String, FeatureState>,
+            permissionSummary = values[4] as PermissionSummary,
+            logLines = values[5] as List<String>
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = MainUiState(
+            permissionSummary = permissionSummary.value,
+            logLines = logBuffer.lines.value
+        )
+    )
+
+    init {
+        viewModelScope.launch {
+            val saved = repository.getDefaultDevice()
+            if (saved != null) {
+                hostInput.value = saved.lastEndpoint.orEmpty()
+                secretInput.value = saved.secret
+                logBuffer.i(
+                    TAG,
+                    "Loaded Room config: host='${hostInput.value.ifBlank { "<empty>" }}' secretLen=${secretInput.value.length}"
+                )
+            } else {
+                logBuffer.i(TAG, "No saved PairedDevice in Room yet")
+            }
+            refreshPermissions(logResult = true)
+        }
+    }
+
+    fun onHostChange(newValue: String) {
+        hostInput.value = newValue
+        schedulePersist()
+    }
+
+    fun onSecretChange(newValue: String) {
+        secretInput.value = newValue
+        schedulePersist()
+    }
+
+    fun refreshPermissions(logResult: Boolean = false) {
+        val summary = readPermissions()
+        permissionSummary.value = summary
+        if (logResult) {
+            logBuffer.i(
+                TAG,
+                "Permissions: RECORD_AUDIO=${summary.recordAudioGranted}, POST_NOTIFICATIONS=${summary.postNotificationsGranted}"
+            )
+        }
+    }
+
+    fun onPermissionsResult(results: Map<String, Boolean>) {
+        results.forEach { (perm, granted) ->
+            logBuffer.i(TAG, "Permission result: $perm -> granted=$granted")
+        }
+        refreshPermissions(logResult = false)
+    }
+
+    fun startService() {
+        viewModelScope.launch {
+            persistJob?.cancel()
+            repository.saveHostAndSecret(hostInput.value.trim(), secretInput.value)
+            logBuffer.i(TAG, "User tapped Start service")
+            try {
+                ContextCompat.startForegroundService(
+                    appContext,
+                    LinkService.createStartIntent(appContext, reason = "user")
+                )
+            } catch (t: Throwable) {
+                logBuffer.e(TAG, "Failed to start LinkService", t)
+            }
+        }
+    }
+
+    fun stopService() {
+        logBuffer.i(TAG, "User tapped Stop service")
+        appContext.stopService(LinkService.createStopIntent(appContext))
+    }
+
+    fun logBatterySettingsAction(actionDesc: String) {
+        logBuffer.i(TAG, "Opening battery settings ($actionDesc)")
+    }
+
+    fun logBatterySettingsError(t: Throwable) {
+        logBuffer.e(TAG, "Failed opening battery settings", t)
+    }
+
+    private fun schedulePersist() {
+        persistJob?.cancel()
+        persistJob = viewModelScope.launch {
+            delay(200)
+            repository.saveHostAndSecret(hostInput.value.trim(), secretInput.value)
+        }
+    }
+
+    private fun readPermissions(): PermissionSummary {
+        val mic = ContextCompat.checkSelfPermission(
+            appContext,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+
+        val notif = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
+                appContext,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+        return PermissionSummary(
+            recordAudioGranted = mic,
+            postNotificationsGranted = notif
+        )
+    }
+
+    companion object {
+        private const val TAG = "UI"
+    }
+}

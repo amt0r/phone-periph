@@ -1,0 +1,49 @@
+package com.phoneperiph.di
+
+import com.phoneperiph.audio.AudioCaptureBackend
+import com.phoneperiph.data.RoomSettingsStore
+import com.phoneperiph.data.SettingsStore
+import com.phoneperiph.feature.DefaultFeatureRegistry
+import com.phoneperiph.feature.EchoFeature
+import com.phoneperiph.feature.Feature
+import com.phoneperiph.feature.FeatureRegistry
+import com.phoneperiph.transport.EndpointResolver
+import com.phoneperiph.transport.Transport
+import dagger.Binds
+import dagger.Module
+import dagger.hilt.InstallIn
+import dagger.hilt.components.SingletonComponent
+import dagger.multibindings.IntoMap
+import dagger.multibindings.Multibinds
+import dagger.multibindings.StringKey
+import javax.inject.Singleton
+
+@Module
+@InstallIn(SingletonComponent::class)
+abstract class BindingsModule {
+
+    @Binds
+    @Singleton
+    abstract fun bindSettingsStore(impl: RoomSettingsStore): SettingsStore
+
+    @Binds
+    @Singleton
+    abstract fun bindFeatureRegistry(impl: DefaultFeatureRegistry): FeatureRegistry
+
+    @Binds
+    @IntoMap
+    @StringKey(EchoFeature.ID)
+    abstract fun bindEchoFeature(impl: EchoFeature): Feature
+
+    @Multibinds
+    abstract fun multibindTransports(): Map<String, Transport>
+
+    @Multibinds
+    abstract fun multibindEndpointResolvers(): Map<String, EndpointResolver>
+
+    @Multibinds
+    abstract fun multibindAudioCaptureBackends(): Map<String, AudioCaptureBackend>
+
+    @Multibinds
+    abstract fun multibindFeatures(): Map<String, Feature>
+}

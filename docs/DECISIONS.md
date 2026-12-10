@@ -26,3 +26,31 @@
   - Unknown `"t"` control types decode to `ControlMessage.Unknown(type)` and are ignored by session handlers rather than failing.
   - Keyboard `op = 2` (`keyDown`) and `op = 3` (`keyUp`) carry 16-bit little-endian Windows Virtual-Key codes (`VK_*`); unknown `op` codes decode to `KeyboardEvent.Unknown` and are ignored.
   - `Frame.timestampUs` uses bit-exact 64-bit little-endian wire encoding (`Long` on JVM, `ulong` on .NET 8).
+
+---
+
+## Stage 2A — Android Skeleton
+
+### D6. Android App Location & Package (`Phone/app`, `com.phoneperiph`)
+- **Decision:** Per D1, keep `:app` in `Phone/app/` under the `Phone/` Gradle root depending on `project(":protocol")` (`android/protocol/`), and rename the app namespace/applicationId from the Stage 0 template `com.example.phoneperiph` to `com.phoneperiph`.
+- **Rationale:** Matches `com.phoneperiph.protocol`, avoids duplicating Gradle roots, and keeps Android Studio IDE sync intact.
+
+### D7. Gradle Version Catalog & `compileSdk 36` Compatibility (AGP `9.4.1`)
+- **Decision:** Use `compileSdk { version = release(36) { minorApiLevel = 1 } }` (matching installed `android-36.1`), `targetSdk = 36`, `minSdk = 29`, with:
+  - **Hilt:** `2.60.1` ([Google Dagger Releases](https://github.com/google/dagger/releases)) — avoids the `ComponentTreeDeps` packaging bug in Hilt `2.59` with AGP 9 built-in Kotlin.
+  - **KSP:** `2.3.15` ([Google KSP Releases](https://github.com/google/ksp/releases)) — standalone KSP 2.3+ compatible with AGP `9.4.1` built-in Kotlin (`2.2.10`).
+  - **Room:** `2.8.5` ([AndroidX Room Releases](https://developer.android.com/jetpack/androidx/releases/room)) via KSP (`exportSchema = true` to `Phone/app/schemas/`).
+  - **Coroutines:** `1.11.0` ([kotlinx.coroutines Releases](https://github.com/Kotlin/kotlinx.coroutines/releases)).
+  - **AndroidX Core / Lifecycle / Activity-Compose:** `core-ktx` `1.18.0`, `lifecycle-*` `2.10.0`, `activity-compose` `1.12.4` (the Stage 0 template versions `1.19.1` / `2.11.1` / `1.13.0` fail `checkDebugAarMetadata` under `compileSdk 36` because they require `compileSdk 37`).
+
+### D8. Foreground Service Type (`connectedDevice` Base Type)
+- **Decision:** Declare `android:foregroundServiceType="connectedDevice|microphone|mediaProjection"` on `LinkService` in `AndroidManifest.xml`, and start it via `ServiceCompat.startForeground(..., ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)` using the `connectedDevice` base type only.
+- **Finding & Source:** Per [Android FGS Types](https://developer.android.com/develop/background-work/services/fgs/service-types) and [FGS Background Start Restrictions](https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start), `dataSync` is time-limited since Android 15 and blocked from `BOOT_COMPLETED`. `connectedDevice` is designed for external peripherals, satisfies its manifest prerequisite via `CHANGE_WIFI_MULTICAST_STATE` + `FOREGROUND_SERVICE_CONNECTED_DEVICE` without requiring dangerous runtime permissions at start, and is exempt from the Android 15/16 `BOOT_COMPLETED` FGS block.
+
+### D9. `WifiLock` & `WakeLock` Policy
+- **Decision:** Acquire `WifiManager.WIFI_MODE_FULL_LOW_LATENCY` and `PowerManager.PARTIAL_WAKE_LOCK` only while at least one `Feature` in `FeatureRegistry` is `Starting` or `Active`, releasing both when idle.
+- **Finding & Source:** Per [Android WifiManager](https://developer.android.com/reference/android/net/wifi/WifiManager#WIFI_MODE_FULL_LOW_LATENCY), `WIFI_MODE_FULL_HIGH_PERF` was deprecated in API 34 and mapped to `WIFI_MODE_FULL_LOW_LATENCY`. Verified on OnePlus 11 (`CPH2447`, Android 16): `dumpsys wifi` records `WifiLock{PhonePeriph:WifiLowLatencyLock type=4}` with `is_low_latency_activated=true`.
+
+### D10. Plain-Text Secret Storage (MVP)
+- **Decision:** Store `PairedDevice.secret` as plain text in Room (`phoneperiph.db`) for MVP.
+- **Rationale:** Acceptable for Stage 2A local-network spike; migrating to Android Keystore / encrypted storage is deferred to hardening.

@@ -1,0 +1,30 @@
+package com.phoneperiph.service
+
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import javax.inject.Inject
+import javax.inject.Singleton
+
+data class LinkServiceStatus(
+    val running: Boolean = false,
+    val startReason: String? = null,
+    val fgsType: String = "none",
+    val wifiLockHeld: Boolean = false,
+    val wifiLockMode: String = "none",
+    val wakeLockHeld: Boolean = false,
+    val wakeLockMode: String = "none",
+    val screenInteractive: Boolean = true,
+    val ignoringBatteryOptimizations: Boolean = false,
+    val uptimeSeconds: Long = 0L
+)
+
+@Singleton
+class LinkServiceStatusHolder @Inject constructor() {
+    private val _status = MutableStateFlow(LinkServiceStatus())
+    val status: StateFlow<LinkServiceStatus> = _status.asStateFlow()
+
+    fun update(transform: (LinkServiceStatus) -> LinkServiceStatus) {
+        _status.value = transform(_status.value)
+    }
+}
