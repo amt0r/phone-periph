@@ -107,4 +107,9 @@ Validation log for real-device and OS-level assumptions on **OnePlus 11 (Android
 
 ## Stage 2B — Windows Skeleton (`windows/PcAgent.sln`)
 - **Status:** Implemented `windows/PcAgent.sln` (`Protocol`, `Protocol.Tests`, `Agent` WinForms `net8.0-windows`, `Agent.Tests`) with `Microsoft.Extensions.Hosting` + DI, `NotifyIcon` tray menu (`Show log`, `Open config folder`, `Autostart`, `Exit`), single-instance `Mutex`, `%AppData%\PhonePeriph\config.json` (deviceId, deviceName, 32-byte base64 secret, phoneHost, settings version/doc), `%AppData%\PhonePeriph\logs\` rolling file logger + 2000-line ring buffer, `LogForm` with first-run secret Copy button, and mirrored C# interfaces (`ITransport`, `IEndpointResolver`, `ISession`, `IFeature`, `IFeatureRegistry`, `IAudioCaptureBackend`, `IVirtualMicSink`, `IAudioCodec`, `ISettingsStore`) + `EchoFeature`.
-- **Result:** Automated unit tests (`Protocol.Tests` + `Agent.Tests`) pass; tray icon, second-launch mutex, HKCU Run autostart across logoff/logon, and first-run secret copy require human verification on Windows 11. 
+- **Result:** PASS *(verified on Windows 11 + `Protocol.Tests` 14/14 + `Agent.Tests` 4/4)*:
+  - Tray icon appears with no main window; `echo=Active` in `LogForm`.
+  - First-run 32-byte Base64 secret displayed once with **Copy** button and copied to clipboard; hidden on subsequent launches.
+  - Live log and rolling file log (`%AppData%\PhonePeriph\logs\`) plus `config.json` (`%AppData%\PhonePeriph\`) verified.
+  - Second launch exits immediately via single-instance `Mutex` without duplicate tray icons.
+  - `Autostart` (`HKCU\...\Run`) verified across Windows logoff/logon. 
