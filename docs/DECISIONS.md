@@ -85,3 +85,7 @@
 
 ### D16. Priority Outbound Queuing
 - **Decision:** Both `ProtocolSession` implementations route `control` (`0`), `mouse` (`4`), and `keyboard` (`5`) frames through a high-priority outbound channel drained strictly before the normal-priority channel (`mic` `1`, `pcAudio` `2`, `phoneAudio` `3`).
+
+### D17. `config.json` Base64 Secret Escaping (`\u002B`)
+- **Finding:** `System.Text.Json` with default `JavaScriptEncoder.Default` escapes `+` in Base64 strings as `\u002B` when writing `config.json`. Copying directly from `config.json` requires replacing `\u002B` with `+`, whereas the **Copy** button in `LogForm` copies the raw unescaped Base64 string.
+- **Follow-up:** Switch `AgentConfigStore.JsonOptions` to `JavaScriptEncoder.UnsafeRelaxedJsonEscaping` in the next build so `config.json` writes `+` literally.

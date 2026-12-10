@@ -61,22 +61,24 @@ Validation log for real-device and OS-level assumptions on **OnePlus 11 (Android
 - **Fallback:** 
 
 ## S5 — USB tethering auto-detection on OnePlus
-- **Hypothesis:** 
-- **Setup:** 
-- **Procedure:** 
-- **Result:** 
-- **Numbers:** 
-- **Notes:** 
-- **Fallback:** 
+- **Hypothesis:** Enabling USB tethering on OnePlus 11 creates a `rndis0` / `ncm*` IPv4 interface visible in `NetworkInterfaceEnumerator` and reachable from Windows 11.
+- **Setup:** OnePlus 11 (`CPH2447`, Android 16 / OxygenOS 16) connected via USB to Windows 11 PC (`tun0` / `vgate0` VPN interfaces active on phone).
+- **Procedure:** Attempted to toggle USB tethering on in Android Settings while testing Stage 3 link.
+- **Result:** FAIL *(device OS refused to enable USB tethering)*
+- **Numbers:** N/A
+- **Notes:** Phone displayed `"failed to turn on usb tethering"`. Local interfaces observed on phone via **Refresh IPs**: `tun0=172.31.226.250`, `vgate0=172.30.226.250`, `wlan0=192.168.0.104`, `rmnet_data2=10.157.179.249`.
+- **Fallback:** Use LAN Wi-Fi (`wlan0`) for MVP; retry USB tethering later with VPN (`tun0`/`vgate0`) disabled, USB debugging/data cable verified, and Windows RNDIS driver checked in Device Manager.
 
 ## S6 — Latency and clock drift Wi-Fi vs USB
-- **Hypothesis:** 
-- **Setup:** 
-- **Procedure:** 
-- **Result:** 
-- **Numbers:** 
-- **Notes:** 
-- **Fallback:** 
+- **Hypothesis:** TCP link over LAN Wi-Fi (`wlan0`) achieves stable low-jitter RTT suitable for audio/HID prototyping, while USB tethering can be compared once enabled.
+- **Setup:** OnePlus 11 (`CPH2447`, `wlan0=192.168.0.104`) <-> Windows 11 PC (`PhonePeriph.Agent.exe`) over LAN Wi-Fi, 1 s Ping/Pong, 60 s sliding window.
+- **Procedure:** Connected PC `ConnectionManager` to `192.168.0.104:47800`, observed 5 s RTT logs on both sides over 60+ seconds.
+- **Result:** PARTIAL *(Wi-Fi PASS; USB tethering pending S5)*
+- **Numbers:**
+  - **PC (`ProtocolSession`):** `n=60`, `last=13.10–25.91 ms`, `ewma=21.33–49.54 ms`, `p50=18.21–22.08 ms`, `p95=65.09–97.41 ms`.
+  - **Phone (`ProtocolSession`):** `n=29..39`, `last=16.50–20.22 ms`, `ewma=24.84–37.95 ms`, `p50=18.90–19.64 ms`, `p95=71.95 ms`.
+- **Notes:** Wi-Fi median RTT is ~19–22 ms with occasional ~72–97 ms p95 spikes.
+- **Fallback:** Continue over Wi-Fi (`wlan0`); tune jitter buffer for ~20 ms p50 / ~97 ms p95 until USB tethering (S5) is resolved.
 
 ## S7 — OxygenOS background killing and post-reboot behavior
 - **Hypothesis:** `LinkService` started with base foreground service type `connectedDevice` (plus `WIFI_MODE_FULL_LOW_LATENCY` and `PARTIAL_WAKE_LOCK`) stays alive across screen-off on OnePlus 11 / OxygenOS 16 once background activity is allowed, and `BootReceiver` can start `LinkService` on `BOOT_COMPLETED` because `connectedDevice` is exempt from Android 15/16 boot-start FGS blocks when `CHANGE_WIFI_MULTICAST_STATE` is declared.
@@ -118,5 +120,9 @@ Validation log for real-device and OS-level assumptions on **OnePlus 11 (Android
 
 ## Stage 3 — The Link (TCP + Mutual Auth + Ping/RTT + ConnectionManager)
 - **Status:** Implemented `TcpTransport`, `ProtocolSession` (priority outbound queue, channel mux, responder/initiator mutual auth, 1 s Ping/Pong, 60 s `RttTracker`), `AuthRateLimiter`, `LinkService` TCP listener (`0.0.0.0:47800`), Room `SessionLog` recording, local IPv4 interface enumeration in Compose UI, Windows `ConnectionManager` (`Idle -> Connecting -> Authenticating -> Connected -> Reconnecting` with 1 s -> 5 s backoff), and state-colored tray icon/tooltip.
-- **Result:** PASS *(host unit tests only — `:protocol:test` + `:app:testDebugUnitTest` (7/7, including `ProtocolSessionTest` garbage bytes, oversize frame, wrong secret, disconnect mid-frame, and mutual auth/ping/pong) and .NET 8 `Protocol.Tests` (14/14) + `Agent.Tests` (9/9) all pass)*.
-- **Pending Human Device Verification:** End-to-end OnePlus 11 <-> Windows 11 link over USB tethering and LAN Wi-Fi (`S5`, `S6`).
+- **Result:** PASS *(host unit tests + real-device Wi-Fi link verified on OnePlus 11 <-> Windows 11; USB tethering blocked by device error in S5)*:
+  - **Host Unit Tests:** `:protocol:test` + `:app:testDebugUnitTest` (7/7) and .NET 8 `Protocol.Tests` (14/14) + `Agent.Tests` (9/9) all pass.
+  - **Real-Device Wi-Fi Link (`192.168.0.104:47800`):** Mutual auth succeeded (`authenticated peer=CPH2447`), Windows tray icon turned green, `EchoFeature` transitioned to `Active`, and 1 s Ping/Pong RTT logged every 5 s on both sides (`p50 ≈ 19–22 ms`, `p95 ≈ 65–97 ms`).
+  - **Reconnect & Backoff:** Stopping `LinkService` sent `Bye(service_stopped)`; PC `ConnectionManager` stopped `EchoFeature` and retried with `1s -> 2s -> 4s -> 5s` backoff, then re-authenticated automatically when `LinkService` restarted. Room `SessionLog id=10` closed cleanly.
+  - **Quirk Observed:** `System.Text.Json` escaped `+` in the Base64 `secret` inside `config.json` as `\u002B` (using the **Copy** button in `LogForm` copies the unescaped `+`).
+  - **USB Tethering:** Phone reported `"failed to turn on usb tethering"` (recorded in S5).
