@@ -1,0 +1,70 @@
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using PhonePeriph.Agent.Config;
+using PhonePeriph.Agent.Features;
+using PhonePeriph.Agent.Logging;
+using PhonePeriph.Agent.Session;
+using PhonePeriph.Agent.SystemIntegration;
+using PhonePeriph.Agent.UI;
+
+namespace PhonePeriph.Agent;
+
+internal static class Program
+{
+    private const string SingleInstanceMutexName = @"Local\PhonePeriph.PcAgent.SingleInstance";
+
+    [STAThread]
+    private static void Main(string[] args)
+    {
+        using var singleInstanceMutex = new Mutex(initiallyOwned: true, SingleInstanceMutexName, out bool createdNew);
+        if (!createdNew)
+        {
+            return;
+        }
+
+        ApplicationConfiguration.Initialize();
+
+        var paths = new AgentPaths();
+        var logBuffer = new LogBuffer(capacity: 2000);
+        using var fileLoggerProvider = new RollingFileLoggerProvider(paths.LogsDir, logBuffer);
+
+        var builder = Host.CreateApplicationBuilder(args);
+        builder.Logging.ClearProviders();
+        builder.Logging.SetMinimumLevel(LogLevel.Debug);
+        builder.Logging.AddProvider(fileLoggerProvider);
+
+        ConfigureServices(builder.Services, paths, logBuffer);
+
+        using var host = builder.Build();
+        host.Start();
+
+        try
+        {
+            var trayContext = host.Services.GetRequiredService<TrayApplicationContext>();
+            Application.Run(trayContext);
+        }
+        finally
+        {
+            host.StopAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+        }
+    }
+
+    internal static void ConfigureServices(IServiceCollection services, AgentPaths paths, LogBuffer logBuffer)
+    {
+        services.AddSingleton(paths);
+        services.AddSingleton(logBuffer);
+
+        services.AddSingleton<AgentConfigStore>();
+        services.AddSingleton<ISettingsStore>(sp => sp.GetRequiredService<AgentConfigStore>());
+        services.AddSingleton<AutostartManager>();
+
+        services.AddSingleton<ISession, LocalStubSession>();
+        services.AddSingleton<IFeature, EchoFeature>();
+        services.AddSingleton<IFeatureRegistry, FeatureRegistry>();
+
+        services.AddHostedService<AgentHostedService>();
+        services.AddSingleton<LogForm>();
+        services.AddSingleton<TrayApplicationContext>();
+    }
+}

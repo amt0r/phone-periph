@@ -54,3 +54,19 @@
 ### D10. Plain-Text Secret Storage (MVP)
 - **Decision:** Store `PairedDevice.secret` as plain text in Room (`phoneperiph.db`) for MVP.
 - **Rationale:** Acceptable for Stage 2A local-network spike; migrating to Android Keystore / encrypted storage is deferred to hardening.
+
+---
+
+## Stage 2B — Windows Skeleton (`windows/PcAgent.sln`)
+
+### D11. Windows Solution Layout (`PcAgent.sln`)
+- **Decision:** Add `windows/PcAgent.sln` containing `Protocol` (`PhonePeriph.Protocol`), `Protocol.Tests` (`PhonePeriph.Protocol.Tests`), `Agent` (`PhonePeriph.Agent`, WinForms `net8.0-windows`), and `Agent.Tests` (`PhonePeriph.Agent.Tests`). Keep `windows/PhonePeriph.sln` intact for Stage 1 compatibility.
+- **Rationale:** Matches the Stage 2B specification while preserving Stage 1 solution references.
+
+### D12. Synchronous `[STAThread]` Main with `Microsoft.Extensions.Hosting`
+- **Decision:** Keep `Program.Main` synchronous with `[STAThread]`, calling `host.Start()`, `Application.Run(trayContext)`, and `host.StopAsync().GetAwaiter().GetResult()` in `finally`.
+- **Rationale:** WinForms (`NotifyIcon`, `Clipboard.SetText`, `Form`) requires an STA thread; an `async Task Main` can resume on an MTA threadpool thread after `await`, breaking WinForms/OLE clipboard calls.
+
+### D13. Single-Instance Mutex & First-Run Secret Visibility
+- **Decision:** Guard startup with `Local\PhonePeriph.PcAgent.SingleInstance` `Mutex`. Generate the 32-byte Base64 `secret` only when `config.json` lacks one, exposing `FirstRunSecret` in `AgentConfigStore` for that first-run session only so `LogForm` displays it with a `Copy` button once.
+- **Rationale:** Ensures second launches exit immediately without disturbing the running tray instance, and prevents re-exposing the secret in the UI on subsequent runs.

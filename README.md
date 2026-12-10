@@ -23,9 +23,12 @@ Target devices: **OnePlus 11 (Android 16, compileSdk/targetSdk 36)** and **Windo
 ├── android/
 │   └── protocol/        # Pure JVM Kotlin protocol module (:protocol, no Android deps)
 ├── windows/
-│   ├── PhonePeriph.sln  # Windows .NET 8 solution
+│   ├── PcAgent.sln      # Windows .NET 8 solution (Protocol + Agent + Tests)
+│   ├── PhonePeriph.sln  # Stage 1 Protocol-only solution
 │   ├── Protocol/        # PhonePeriph.Protocol (.NET 8 class library)
-│   └── Protocol.Tests/  # PhonePeriph.Protocol.Tests (xUnit suite)
+│   ├── Protocol.Tests/  # PhonePeriph.Protocol.Tests (xUnit suite)
+│   ├── Agent/           # PhonePeriph.Agent (WinForms tray app, net8.0-windows)
+│   └── Agent.Tests/     # PhonePeriph.Agent.Tests (xUnit suite)
 ├── Phone/               # Android Studio Gradle root (:app + :protocol)
 └── PC/                  # Reserved initial Windows placeholder directory
 ```
@@ -55,10 +58,19 @@ Install on the OnePlus 11 (USB or Wireless Debugging):
 & "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" install -r app\build\outputs\apk\debug\app-debug.apk
 ```
 
-### 2. Run Windows (.NET 8) Build & Protocol Tests
+### 2. Run Windows (.NET 8) Build, Agent & Tests
 ```powershell
-dotnet test windows\PhonePeriph.sln
+dotnet test windows\PcAgent.sln
+dotnet run --project windows\Agent\PhonePeriph.Agent.csproj
 ```
+
+### 2b. Stage 2B Manual Verification Checklist (Windows 11)
+1. **First run & Secret copy:** Delete `%AppData%\PhonePeriph\config.json` if present, then launch `windows\Agent\bin\Debug\net8.0-windows\PhonePeriph.Agent.exe`. Confirm the tray icon appears in the system tray (no main window) and a balloon tip announces the first-run secret.
+2. **Log window & Config:** Right-click the tray icon -> **Show log**. Confirm `EchoFeature` is `Active`, logs are streaming, and the first-run Base64 secret is shown with a **Copy** button. Click **Copy** and verify the clipboard holds the 44-char Base64 secret.
+3. **Rolling file log & Config folder:** Right-click tray icon -> **Open config folder**. Confirm `%AppData%\PhonePeriph\config.json` exists with `deviceId`, `deviceName`, `secret`, `phoneHost`, and `settings` (`version`, `doc`), and `%AppData%\PhonePeriph\logs\agent-YYYY-MM-DD.log` is being written.
+4. **Single-instance mutex:** Launch `PhonePeriph.Agent.exe` a second time; confirm it exits immediately and does not create a duplicate tray icon.
+5. **Secret shown once:** Right-click tray icon -> **Exit**, then launch `PhonePeriph.Agent.exe` again and open **Show log**. Confirm the first-run secret banner is no longer shown.
+6. **Autostart (HKCU Run):** Right-click tray icon -> toggle **Autostart** on (checked). Log off and log back into Windows 11, and confirm `PhonePeriph.Agent.exe` starts automatically in the system tray.
 
 ### 3. OnePlus 11 (OxygenOS 16) Manual Background Setup
 Verified directly on **OnePlus 11 (`CPH2447`, OxygenOS `CPH2447_16.0.5.1302(EX01)`, Android 16)**:

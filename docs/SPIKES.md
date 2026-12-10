@@ -101,4 +101,10 @@ Validation log for real-device and OS-level assumptions on **OnePlus 11 (Android
     - **Settings** -> **Apps** -> **App management** (and `ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS` opens **App battery usage** -> **All apps**).
     - `com.oplus.battery/com.oplus.startupapp.view.StartupAppListActivity` requires `oplus.permission.OPLUS_COMPONENT_SAFE` so third-party apps cannot open Auto-launch directly.
 - **Notes:** Fixed a race in `LinkService.startRuntime()` where `featureRegistry.states` (`combine().stateIn()`) had not yet emitted `Active` synchronously after `featureRegistry.startAll()`; `syncLocksWithActiveFeatures()` now checks `featureRegistry.features.values` directly under `lockGuard` and also collects `featureRegistry.states`.
-- **Fallback:** If OxygenOS blocks `BootReceiver` starting `LinkService` on real reboot even with `Allow background activity` enabled, fallback is showing a persistent reminder notification or scheduling a `WorkManager` post-boot check + prompt on next unlock. 
+- **Fallback:** If OxygenOS blocks `BootReceiver` starting `LinkService` on real reboot even with `Allow background activity` enabled, fallback is showing a persistent reminder notification or scheduling a `WorkManager` post-boot check + prompt on next unlock.
+
+---
+
+## Stage 2B — Windows Skeleton (`windows/PcAgent.sln`)
+- **Status:** Implemented `windows/PcAgent.sln` (`Protocol`, `Protocol.Tests`, `Agent` WinForms `net8.0-windows`, `Agent.Tests`) with `Microsoft.Extensions.Hosting` + DI, `NotifyIcon` tray menu (`Show log`, `Open config folder`, `Autostart`, `Exit`), single-instance `Mutex`, `%AppData%\PhonePeriph\config.json` (deviceId, deviceName, 32-byte base64 secret, phoneHost, settings version/doc), `%AppData%\PhonePeriph\logs\` rolling file logger + 2000-line ring buffer, `LogForm` with first-run secret Copy button, and mirrored C# interfaces (`ITransport`, `IEndpointResolver`, `ISession`, `IFeature`, `IFeatureRegistry`, `IAudioCaptureBackend`, `IVirtualMicSink`, `IAudioCodec`, `ISettingsStore`) + `EchoFeature`.
+- **Result:** Automated unit tests (`Protocol.Tests` + `Agent.Tests`) pass; tray icon, second-launch mutex, HKCU Run autostart across logoff/logon, and first-run secret copy require human verification on Windows 11. 
