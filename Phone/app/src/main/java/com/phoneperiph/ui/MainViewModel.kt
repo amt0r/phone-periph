@@ -14,6 +14,8 @@ import com.phoneperiph.feature.FeatureState
 import com.phoneperiph.service.LinkService
 import com.phoneperiph.service.LinkServiceStatus
 import com.phoneperiph.service.LinkServiceStatusHolder
+import com.phoneperiph.transport.LocalNetworkInterface
+import com.phoneperiph.transport.NetworkInterfaceEnumerator
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Job
@@ -37,6 +39,7 @@ data class MainUiState(
     val serviceStatus: LinkServiceStatus = LinkServiceStatus(),
     val featureStates: Map<String, FeatureState> = emptyMap(),
     val permissionSummary: PermissionSummary = PermissionSummary(),
+    val localInterfaces: List<LocalNetworkInterface> = emptyList(),
     val logLines: List<String> = emptyList()
 )
 
@@ -52,6 +55,7 @@ class MainViewModel @Inject constructor(
     private val hostInput = MutableStateFlow("")
     private val secretInput = MutableStateFlow("")
     private val permissionSummary = MutableStateFlow(readPermissions())
+    private val localInterfaces = MutableStateFlow(NetworkInterfaceEnumerator.listUpIpv4Interfaces())
 
     private var persistJob: Job? = null
 
@@ -61,22 +65,27 @@ class MainViewModel @Inject constructor(
         serviceStatusHolder.status,
         featureRegistry.states,
         permissionSummary,
+        localInterfaces,
         logBuffer.lines
     ) { values ->
         @Suppress("UNCHECKED_CAST")
+        val status = values[2] as LinkServiceStatus
+        val fallbackIfaces = values[5] as List<LocalNetworkInterface>
         MainUiState(
             host = values[0] as String,
             secret = values[1] as String,
-            serviceStatus = values[2] as LinkServiceStatus,
+            serviceStatus = status,
             featureStates = values[3] as Map<String, FeatureState>,
             permissionSummary = values[4] as PermissionSummary,
-            logLines = values[5] as List<String>
+            localInterfaces = status.localInterfaces.ifEmpty { fallbackIfaces },
+            logLines = values[6] as List<String>
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = MainUiState(
             permissionSummary = permissionSummary.value,
+            localInterfaces = localInterfaces.value,
             logLines = logBuffer.lines.value
         )
     )
@@ -145,6 +154,16 @@ class MainViewModel @Inject constructor(
     fun stopService() {
         logBuffer.i(TAG, "User tapped Stop service")
         appContext.stopService(LinkService.createStopIntent(appContext))
+    }
+
+    fun refreshNetworkInterfaces() {
+        val ifaces = NetworkInterfaceEnumerator.listUpIpv4Interfaces()
+        localInterfaces.value = ifaces
+        serviceStatusHolder.update { it.copy(localInterfaces = ifaces) }
+        logBuffer.i(
+            TAG,
+            "Refreshed local IPv4 interfaces: ${ifaces.joinToString { "${it.name}=${it.ipv4Address}" }.ifEmpty { "none" }}"
+        )
     }
 
     fun logBatterySettingsAction(actionDesc: String) {

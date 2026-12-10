@@ -1,35 +1,56 @@
 using System.Diagnostics;
 using System.Drawing;
+using System.Runtime.InteropServices;
 using Microsoft.Extensions.Logging;
 using PhonePeriph.Agent.Config;
+using PhonePeriph.Agent.Session;
 using PhonePeriph.Agent.SystemIntegration;
 
 namespace PhonePeriph.Agent.UI;
 
 public sealed class TrayApplicationContext : ApplicationContext
 {
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DestroyIcon(IntPtr hIcon);
+
     private readonly AgentPaths _paths;
     private readonly AgentConfigStore _configStore;
     private readonly AutostartManager _autostartManager;
+    private readonly ConnectionManager _connectionManager;
     private readonly LogForm _logForm;
     private readonly ILogger<TrayApplicationContext> _logger;
+    private readonly SynchronizationContext? _uiSyncContext;
 
     private readonly NotifyIcon _notifyIcon;
     private readonly ContextMenuStrip _menu;
     private readonly ToolStripMenuItem _autostartItem;
+    private readonly Dictionary<ConnectionState, Icon> _stateIcons;
 
     public TrayApplicationContext(
         AgentPaths paths,
         AgentConfigStore configStore,
         AutostartManager autostartManager,
+        ConnectionManager connectionManager,
         LogForm logForm,
         ILogger<TrayApplicationContext> logger)
     {
         _paths = paths;
         _configStore = configStore;
         _autostartManager = autostartManager;
+        _connectionManager = connectionManager;
         _logForm = logForm;
         _logger = logger;
+        _uiSyncContext = SynchronizationContext.Current;
+
+        _stateIcons = new Dictionary<ConnectionState, Icon>
+        {
+            [ConnectionState.Idle] = CreateCircleIcon(Color.Gray),
+            [ConnectionState.Connecting] = CreateCircleIcon(Color.Gold),
+            [ConnectionState.Authenticating] = CreateCircleIcon(Color.DeepSkyBlue),
+            [ConnectionState.Connected] = CreateCircleIcon(Color.LimeGreen),
+            [ConnectionState.Reconnecting] = CreateCircleIcon(Color.OrangeRed),
+        };
 
         var showLogItem = new ToolStripMenuItem("Show log", null, (_, _) => ShowLogWindow());
         var openConfigItem = new ToolStripMenuItem("Open config folder", null, (_, _) => OpenConfigFolder());
@@ -52,12 +73,15 @@ public sealed class TrayApplicationContext : ApplicationContext
 
         _notifyIcon = new NotifyIcon
         {
-            Icon = SystemIcons.Application,
-            Text = "PhonePeriph Agent",
+            Icon = _stateIcons[ConnectionState.Idle],
+            Text = "PhonePeriph: Idle",
             ContextMenuStrip = _menu,
             Visible = true
         };
         _notifyIcon.DoubleClick += (_, _) => ShowLogWindow();
+
+        _connectionManager.StatusChanged += OnConnectionStatusChanged;
+        ApplyConnectionStatus(_connectionManager.Status);
 
         if (!string.IsNullOrEmpty(_configStore.FirstRunSecret))
         {
@@ -128,9 +152,17 @@ public sealed class TrayApplicationContext : ApplicationContext
     {
         if (disposing)
         {
+            _connectionManager.StatusChanged -= OnConnectionStatusChanged;
             _notifyIcon.Visible = false;
             _notifyIcon.Dispose();
             _menu.Dispose();
+            foreach (var icon in _stateIcons.Values)
+            {
+                var handle = icon.Handle;
+                icon.Dispose();
+                DestroyIcon(handle);
+            }
+            _stateIcons.Clear();
             if (!_logForm.IsDisposed)
             {
                 _logForm.Dispose();
@@ -138,5 +170,53 @@ public sealed class TrayApplicationContext : ApplicationContext
         }
 
         base.Dispose(disposing);
+    }
+
+    private void OnConnectionStatusChanged(ConnectionStatus status)
+    {
+        if (_uiSyncContext is not null)
+        {
+            _uiSyncContext.Post(_ => ApplyConnectionStatus(status), null);
+        }
+        else
+        {
+            ApplyConnectionStatus(status);
+        }
+    }
+
+    private void ApplyConnectionStatus(ConnectionStatus status)
+    {
+        if (_stateIcons.TryGetValue(status.State, out var icon))
+        {
+            _notifyIcon.Icon = icon;
+        }
+
+        string text = status.State switch
+        {
+            ConnectionState.Idle => "PhonePeriph: Idle",
+            ConnectionState.Connecting => $"PhonePeriph: Connecting ({status.PhoneHost})",
+            ConnectionState.Authenticating => $"PhonePeriph: Authenticating ({status.PhoneHost})",
+            ConnectionState.Connected => status.RttStats?.LastMs is double rtt
+                ? $"PhonePeriph: Connected ({status.PeerName}, {rtt:F1}ms)"
+                : $"PhonePeriph: Connected ({status.PeerName})",
+            ConnectionState.Reconnecting => $"PhonePeriph: Reconnecting ({status.PhoneHost})",
+            _ => "PhonePeriph"
+        };
+
+        _notifyIcon.Text = text.Length <= 63 ? text : text[..63];
+    }
+
+    private static Icon CreateCircleIcon(Color color)
+    {
+        using var bmp = new Bitmap(16, 16);
+        using var g = Graphics.FromImage(bmp);
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        g.Clear(Color.Transparent);
+        using var brush = new SolidBrush(color);
+        using var pen = new Pen(Color.FromArgb(40, 40, 40), 1.2f);
+        g.FillEllipse(brush, 2, 2, 12, 12);
+        g.DrawEllipse(pen, 2, 2, 12, 12);
+        IntPtr hIcon = bmp.GetHicon();
+        return Icon.FromHandle(hIcon);
     }
 }

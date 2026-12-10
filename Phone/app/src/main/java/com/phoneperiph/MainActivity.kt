@@ -39,10 +39,13 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.phoneperiph.feature.FeatureState
+import com.phoneperiph.session.RttStats
+import com.phoneperiph.session.SessionState
 import com.phoneperiph.ui.MainUiState
 import com.phoneperiph.ui.MainViewModel
 import com.phoneperiph.ui.theme.PhonePeriphTheme
 import dagger.hilt.android.AndroidEntryPoint
+import java.util.Locale
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
@@ -88,6 +91,7 @@ private fun MainScreen(viewModel: MainViewModel = viewModel()) {
             },
             onStartService = viewModel::startService,
             onStopService = viewModel::stopService,
+            onRefreshInterfaces = viewModel::refreshNetworkInterfaces,
             onOpenBatterySettings = {
                 val appInfoIntent = Intent(
                     Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
@@ -120,6 +124,7 @@ private fun MainContent(
     onGrantPermissions: () -> Unit,
     onStartService: () -> Unit,
     onStopService: () -> Unit,
+    onRefreshInterfaces: () -> Unit,
     onOpenBatterySettings: () -> Unit
 ) {
     val featuresSummary = if (state.featureStates.isEmpty()) {
@@ -128,16 +133,33 @@ private fun MainContent(
         state.featureStates.entries.joinToString(", ") { (k, v) -> "$k=${formatFeatureState(v)}" }
     }
 
+    val sessionSummary = formatSessionState(state.serviceStatus.sessionState, state.serviceStatus.peerEndpoint)
+    val rttSummary = formatRttStats(state.serviceStatus.rttStats)
+    val ifaceSummary = if (state.localInterfaces.isEmpty()) {
+        "none"
+    } else {
+        state.localInterfaces.joinToString(", ") { iface ->
+            val tag = if (iface.isUsbTether) " [USB]" else ""
+            "${iface.name}: ${iface.ipv4Address}$tag"
+        }
+    }
+
     val statusText = buildString {
         append(if (state.serviceStatus.running) "Service: RUNNING" else "Service: STOPPED")
+        state.serviceStatus.listeningPort?.let { append(" (:$it)") }
         append(" | FGS: ${state.serviceStatus.fgsType}")
         append(" | Uptime: ${state.serviceStatus.uptimeSeconds}s")
         append("\n")
-        append("WifiLock: ${state.serviceStatus.wifiLockHeld} (${state.serviceStatus.wifiLockMode})")
-        append(" | WakeLock: ${state.serviceStatus.wakeLockHeld} (${state.serviceStatus.wakeLockMode})")
+        append("Session: $sessionSummary")
         append("\n")
-        append("Features: $featuresSummary")
-        append(" | Mic=${state.permissionSummary.recordAudioGranted}")
+        append("RTT(60s): $rttSummary")
+        append("\n")
+        append("IPs: $ifaceSummary")
+        append("\n")
+        append("WifiLock: ${state.serviceStatus.wifiLockHeld} | WakeLock: ${state.serviceStatus.wakeLockHeld}")
+        append(" | Features: $featuresSummary")
+        append("\n")
+        append("Mic=${state.permissionSummary.recordAudioGranted}")
         append(" | Notif=${state.permissionSummary.postNotificationsGranted}")
         append(" | BatOptIgnored=${state.serviceStatus.ignoringBatteryOptimizations}")
     }
@@ -209,6 +231,11 @@ private fun MainContent(
             ) {
                 Text("Stop service")
             }
+            OutlinedButton(
+                onClick = onRefreshInterfaces
+            ) {
+                Text("Refresh IPs")
+            }
         }
 
         HorizontalDivider()
@@ -252,4 +279,27 @@ private fun formatFeatureState(state: FeatureState): String = when (state) {
     FeatureState.Active -> "Active"
     is FeatureState.NeedsUserAction -> "NeedsUserAction(${state.reason})"
     is FeatureState.Error -> "Error(${state.msg})"
+}
+
+private fun formatSessionState(state: SessionState, peerEndpoint: String?): String = when (state) {
+    SessionState.Idle -> "Idle"
+    SessionState.Handshaking -> "Handshaking"
+    is SessionState.Authenticated -> {
+        val ep = peerEndpoint?.let { " @$it" } ?: ""
+        "Authenticated(${state.peerName}$ep)"
+    }
+    is SessionState.Closed -> "Closed(${state.reason})"
+}
+
+private fun formatRttStats(stats: RttStats): String {
+    if (stats.sampleCount60s == 0) return "no samples"
+    return String.format(
+        Locale.US,
+        "last=%.1fms ewma=%.1fms p50=%.1fms p95=%.1fms (n=%d)",
+        stats.lastMs ?: 0.0,
+        stats.ewmaMs ?: 0.0,
+        stats.p50Ms ?: 0.0,
+        stats.p95Ms ?: 0.0,
+        stats.sampleCount60s
+    )
 }

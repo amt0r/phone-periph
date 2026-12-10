@@ -33,10 +33,13 @@ public interface ISession
 {
     string SessionId { get; }
     SessionState State { get; }
+    RttStats RttStats { get; }
     event Action<SessionState>? StateChanged;
+    event Action<RttStats>? RttStatsChanged;
 
     Task SendFrameAsync(Frame frame, CancellationToken ct = default);
     IAsyncEnumerable<Frame> IncomingFramesAsync(byte channel, CancellationToken ct = default);
+    Task CloseAsync(string reason = "closed", CancellationToken ct = default);
 }
 
 /// <summary>
@@ -55,7 +58,9 @@ public sealed class LocalStubSession : ISession
 
     public string SessionId { get; }
     public SessionState State { get; }
+    public RttStats RttStats { get; } = new();
     public event Action<SessionState>? StateChanged { add { } remove { } }
+    public event Action<RttStats>? RttStatsChanged { add { } remove { } }
 
     public Task SendFrameAsync(Frame frame, CancellationToken ct = default)
     {
@@ -70,4 +75,6 @@ public sealed class LocalStubSession : ISession
         await Task.CompletedTask;
         yield break;
     }
+
+    public Task CloseAsync(string reason = "closed", CancellationToken ct = default) => Task.CompletedTask;
 }

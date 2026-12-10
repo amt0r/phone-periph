@@ -1,0 +1,46 @@
+package com.phoneperiph.transport
+
+import java.net.Inet4Address
+import java.net.NetworkInterface
+
+data class LocalNetworkInterface(
+    val name: String,
+    val ipv4Address: String,
+    val isUsbTether: Boolean
+)
+
+object NetworkInterfaceEnumerator {
+    fun listUpIpv4Interfaces(): List<LocalNetworkInterface> {
+        val result = mutableListOf<LocalNetworkInterface>()
+        val interfaces = runCatching { NetworkInterface.getNetworkInterfaces() }.getOrNull() ?: return emptyList()
+        while (interfaces.hasMoreElements()) {
+            val iface = interfaces.nextElement()
+            val isUp = runCatching { iface.isUp && !iface.isLoopback }.getOrDefault(false)
+            if (!isUp) continue
+
+            val name = iface.name.orEmpty()
+            val lower = name.lowercase()
+            val isUsb = lower.startsWith("rndis") || lower.startsWith("ncm") || lower.contains("usb")
+
+            val addrs = iface.inetAddresses
+            while (addrs.hasMoreElements()) {
+                val addr = addrs.nextElement()
+                if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                    val hostAddr = addr.hostAddress ?: continue
+                    result.add(
+                        LocalNetworkInterface(
+                            name = name,
+                            ipv4Address = hostAddr,
+                            isUsbTether = isUsb
+                        )
+                    )
+                }
+            }
+        }
+        return result.sortedWith(
+            compareByDescending<LocalNetworkInterface> { it.isUsbTether }
+                .thenBy { it.name }
+                .thenBy { it.ipv4Address }
+        )
+    }
+}

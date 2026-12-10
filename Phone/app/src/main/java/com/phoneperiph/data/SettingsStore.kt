@@ -19,7 +19,8 @@ interface SettingsStore {
 @Serializable
 data class LocalAppConfig(
     val host: String = "",
-    val autoStartOnBoot: Boolean = true
+    val autoStartOnBoot: Boolean = true,
+    val deviceId: String = ""
 )
 
 @Singleton
@@ -92,6 +93,20 @@ class LinkConfigRepository @Inject constructor(
             )
         }
         logBuffer.i(TAG, "Persisted host='${host.ifBlank { "<empty>" }}' secretLen=${secret.length} to Room")
+    }
+
+    suspend fun getOrCreateDeviceId(): String {
+        val current = settingsStore.getSettings()
+        val parsed = runCatching {
+            jsonFormat.decodeFromString<LocalAppConfig>(current.json)
+        }.getOrDefault(LocalAppConfig())
+        if (parsed.deviceId.isNotBlank()) return parsed.deviceId
+        val generated = java.util.UUID.randomUUID().toString()
+        settingsStore.saveSettings(
+            version = current.version + 1L,
+            json = jsonFormat.encodeToString(parsed.copy(deviceId = generated))
+        )
+        return generated
     }
 
     suspend fun recordServiceSessionStart(transport: String = "skeleton"): Long {

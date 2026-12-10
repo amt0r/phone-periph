@@ -6,6 +6,7 @@ using PhonePeriph.Agent.Features;
 using PhonePeriph.Agent.Logging;
 using PhonePeriph.Agent.Session;
 using PhonePeriph.Agent.SystemIntegration;
+using PhonePeriph.Agent.Transport;
 using PhonePeriph.Agent.UI;
 
 namespace PhonePeriph.Agent;
@@ -59,9 +60,11 @@ internal static class Program
         services.AddSingleton<ISettingsStore>(sp => sp.GetRequiredService<AgentConfigStore>());
         services.AddSingleton<AutostartManager>();
 
+        services.AddSingleton<Func<ITransport>>(_ => () => new TcpTransport());
         services.AddSingleton<ISession, LocalStubSession>();
         services.AddSingleton<IFeature, EchoFeature>();
         services.AddSingleton<IFeatureRegistry, FeatureRegistry>();
+        services.AddSingleton<ConnectionManager>();
 
         services.AddHostedService<AgentHostedService>();
         services.AddSingleton<LogForm>();

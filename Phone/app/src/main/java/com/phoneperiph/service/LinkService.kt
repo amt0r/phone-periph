@@ -24,7 +24,15 @@ import com.phoneperiph.data.LinkConfigRepository
 import com.phoneperiph.data.LogBuffer
 import com.phoneperiph.feature.FeatureRegistry
 import com.phoneperiph.feature.FeatureState
-import com.phoneperiph.session.LocalStubSession
+import com.phoneperiph.protocol.AuthHelper
+import com.phoneperiph.protocol.ProtocolException
+import com.phoneperiph.session.AuthRateLimiter
+import com.phoneperiph.session.ProtocolSession
+import com.phoneperiph.session.RttStats
+import com.phoneperiph.session.SessionRole
+import com.phoneperiph.session.SessionState
+import com.phoneperiph.transport.NetworkInterfaceEnumerator
+import com.phoneperiph.transport.TcpTransport
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -35,7 +43,11 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.net.ServerSocket
+import java.net.SocketException
 import javax.inject.Inject
 
 /**
@@ -55,9 +67,16 @@ class LinkService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var heartbeatJob: Job? = null
+    private var listenerJob: Job? = null
+    private var serverSocket: ServerSocket? = null
     private var started = false
     private var startedAtMs = 0L
+
+    private val sessionMutex = Mutex()
+    private var activeSession: ProtocolSession? = null
     private var activeSessionLogId: Long? = null
+    private var activeSessionMonitorJob: Job? = null
+    private val authRateLimiter = AuthRateLimiter()
 
     private val lockGuard = Any()
     private var wifiLock: WifiManager.WifiLock? = null
@@ -112,17 +131,27 @@ class LinkService : Service() {
     override fun onDestroy() {
         logBuffer.i(TAG, "LinkService destroying")
         heartbeatJob?.cancel()
+        listenerJob?.cancel()
+        activeSessionMonitorJob?.cancel()
+        runCatching { serverSocket?.close() }
+        serverSocket = null
         unregisterScreenReceiver()
         releaseLocks()
 
+        val oldSession = activeSession
+        activeSession = null
         val logId = activeSessionLogId
         activeSessionLogId = null
         serviceScope.launch {
             withContext(NonCancellable) {
+                if (oldSession != null) {
+                    runCatching { oldSession.sendByeAndClose("service_stopped") }
+                }
                 runCatching { featureRegistry.stopAll() }
                     .onFailure { logBuffer.e(TAG, "Failed stopping features", it) }
                 if (logId != null) {
-                    runCatching { repository.recordServiceSessionEnd(logId) }
+                    val avgRtt = oldSession?.rttStats?.value?.avgMs
+                    runCatching { repository.recordServiceSessionEnd(logId, avgRtt) }
                         .onFailure { logBuffer.e(TAG, "Failed closing SessionLog id=$logId", it) }
                 }
             }
@@ -135,6 +164,11 @@ class LinkService : Service() {
                 running = false,
                 startReason = null,
                 fgsType = "none",
+                listeningPort = null,
+                sessionState = SessionState.Idle,
+                peerEndpoint = null,
+                rttStats = RttStats(),
+                localInterfaces = NetworkInterfaceEnumerator.listUpIpv4Interfaces(),
                 wifiLockHeld = false,
                 wifiLockMode = "none",
                 wakeLockHeld = false,
@@ -166,25 +200,31 @@ class LinkService : Service() {
     }
 
     private fun startRuntime(reason: String) {
+        val ifaces = NetworkInterfaceEnumerator.listUpIpv4Interfaces()
         statusHolder.update {
             it.copy(
                 running = true,
                 startReason = reason,
                 fgsType = "connectedDevice",
+                listeningPort = TcpTransport.DEFAULT_PORT,
+                sessionState = SessionState.Idle,
+                localInterfaces = ifaces,
                 screenInteractive = isScreenInteractive(),
                 ignoringBatteryOptimizations = isIgnoringBatteryOptimizations(),
                 uptimeSeconds = 0L
             )
         }
+        logBuffer.i(
+            TAG,
+            "Local IPv4 interfaces: ${ifaces.joinToString { "${it.name}=${it.ipv4Address}${if (it.isUsbTether) "(USB)" else ""}" }.ifEmpty { "none" }}"
+        )
+
+        listenerJob?.cancel()
+        listenerJob = serviceScope.launch(Dispatchers.IO) {
+            runTcpListener()
+        }
 
         serviceScope.launch {
-            activeSessionLogId = runCatching {
-                repository.recordServiceSessionStart(transport = "skeleton-$reason")
-            }.onFailure {
-                logBuffer.e(TAG, "Failed inserting SessionLog", it)
-            }.getOrNull()
-
-            featureRegistry.startAll(LocalStubSession(logBuffer))
             syncLocksWithActiveFeatures()
             logSnapshot("SERVICE_STARTED($reason)")
         }
@@ -202,6 +242,178 @@ class LinkService : Service() {
                 syncLocksWithActiveFeatures()
                 logSnapshot("HEARTBEAT")
             }
+        }
+    }
+
+    private suspend fun runTcpListener() {
+        val ss = try {
+            TcpTransport.bindListener(TcpTransport.DEFAULT_PORT)
+        } catch (t: Throwable) {
+            logBuffer.e(TAG, "Failed to bind TCP listener on 0.0.0.0:${TcpTransport.DEFAULT_PORT}", t)
+            return
+        }
+        serverSocket = ss
+        logBuffer.i(TAG, "TCP listener bound on 0.0.0.0:${TcpTransport.DEFAULT_PORT}")
+
+        try {
+            while (serviceScope.isActive && !ss.isClosed) {
+                val clientSocket = try {
+                    ss.accept()
+                } catch (_: SocketException) {
+                    break
+                }
+                val remoteIp = clientSocket.inetAddress?.hostAddress ?: "unknown"
+                if (authRateLimiter.isBlocked(remoteIp)) {
+                    logBuffer.w(TAG, "Rate-limited inbound connection from $remoteIp")
+                    runCatching { clientSocket.close() }
+                    continue
+                }
+                logBuffer.i(TAG, "Accepted TCP connection from $remoteIp:${clientSocket.port}")
+                serviceScope.launch {
+                    handleInboundConnection(TcpTransport(existingSocket = clientSocket), remoteIp)
+                }
+            }
+        } finally {
+            runCatching { ss.close() }
+            if (serverSocket === ss) serverSocket = null
+        }
+    }
+
+    private suspend fun handleInboundConnection(transport: TcpTransport, remoteIp: String) {
+        val secretStr = repository.getDefaultDevice()?.secret.orEmpty()
+        val secretBytes = try {
+            if (secretStr.isBlank()) throw ProtocolException("Secret not configured")
+            AuthHelper.decodeSecretBase64(secretStr.trim())
+        } catch (t: Throwable) {
+            logBuffer.w(TAG, "Rejecting $remoteIp: invalid or missing secret (${t.message})")
+            runCatching { transport.close() }
+            return
+        }
+
+        val localDeviceId = repository.getOrCreateDeviceId()
+        val localDeviceName = Build.MODEL ?: "Android"
+
+        val candidateSession = ProtocolSession(
+            transport = transport,
+            role = SessionRole.RESPONDER,
+            localDeviceId = localDeviceId,
+            localDeviceName = localDeviceName,
+            secretBytes = secretBytes,
+            log = { level, tag, msg ->
+                when (level) {
+                    'E' -> logBuffer.e(tag, msg)
+                    'W' -> logBuffer.w(tag, msg)
+                    'D' -> logBuffer.d(tag, msg)
+                    else -> logBuffer.i(tag, msg)
+                }
+            },
+            parentScope = serviceScope,
+            onAuthFailed = { reason ->
+                val blocked = authRateLimiter.recordFailure(remoteIp)
+                if (blocked) {
+                    logBuffer.w(TAG, "IP $remoteIp rate-limited after repeated auth failures ($reason)")
+                }
+            }
+        )
+
+        val authenticated = candidateSession.startAndAuthenticate()
+        if (!authenticated) {
+            runCatching { candidateSession.close("auth_failed") }
+            return
+        }
+
+        authRateLimiter.recordSuccess(remoteIp)
+
+        val localIp = transport.localAddress
+        val transportLabel = resolveTransportLabel(localIp)
+
+        sessionMutex.withLock {
+            val oldSession = activeSession
+            val oldLogId = activeSessionLogId
+            activeSessionMonitorJob?.cancel()
+
+            if (oldSession != null) {
+                logBuffer.i(TAG, "Replacing previous active session ${oldSession.sessionId}")
+                runCatching { featureRegistry.stopAll() }
+                runCatching { oldSession.sendByeAndClose("replaced_by_new_session") }
+                if (oldLogId != null) {
+                    runCatching {
+                        repository.recordServiceSessionEnd(oldLogId, oldSession.rttStats.value.avgMs)
+                    }
+                }
+            }
+
+            activeSession = candidateSession
+            activeSessionLogId = runCatching {
+                repository.recordServiceSessionStart(transport = transportLabel)
+            }.onFailure {
+                logBuffer.e(TAG, "Failed inserting SessionLog", it)
+            }.getOrNull()
+
+            statusHolder.update {
+                it.copy(
+                    sessionState = candidateSession.state.value,
+                    peerEndpoint = remoteIp,
+                    rttStats = candidateSession.rttStats.value
+                )
+            }
+
+            runCatching { featureRegistry.startAll(candidateSession) }
+                .onFailure { logBuffer.e(TAG, "Failed starting features on new session", it) }
+            syncLocksWithActiveFeatures()
+
+            activeSessionMonitorJob = serviceScope.launch {
+                launch {
+                    candidateSession.rttStats.collect { stats ->
+                        statusHolder.update { st ->
+                            if (activeSession === candidateSession) st.copy(rttStats = stats) else st
+                        }
+                    }
+                }
+                candidateSession.state.collect { sessState ->
+                    statusHolder.update { st ->
+                        if (activeSession === candidateSession) st.copy(sessionState = sessState) else st
+                    }
+                    if (sessState is SessionState.Closed) {
+                        onSessionClosed(candidateSession)
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun onSessionClosed(closedSession: ProtocolSession) {
+        sessionMutex.withLock {
+            if (activeSession !== closedSession) return
+            activeSession = null
+            val logId = activeSessionLogId
+            activeSessionLogId = null
+
+            runCatching { featureRegistry.stopAll() }
+            syncLocksWithActiveFeatures()
+            if (logId != null) {
+                runCatching {
+                    repository.recordServiceSessionEnd(logId, closedSession.rttStats.value.avgMs)
+                }.onFailure {
+                    logBuffer.e(TAG, "Failed closing SessionLog id=$logId", it)
+                }
+            }
+            statusHolder.update {
+                it.copy(
+                    sessionState = closedSession.state.value,
+                    peerEndpoint = null
+                )
+            }
+        }
+    }
+
+    private fun resolveTransportLabel(localIp: String): String {
+        val ifaces = NetworkInterfaceEnumerator.listUpIpv4Interfaces()
+        val matched = ifaces.firstOrNull { it.ipv4Address == localIp }
+        return when {
+            matched?.isUsbTether == true -> "tcp-usb(${matched.name})"
+            matched != null -> "tcp-lan(${matched.name})"
+            else -> "tcp"
         }
     }
 
@@ -290,8 +502,10 @@ class LinkService : Service() {
         val networkSummary = describeNetworkState()
         val uptimeSec = if (startedAtMs > 0L) (System.currentTimeMillis() - startedAtMs) / 1000L else 0L
 
+        val ifaces = NetworkInterfaceEnumerator.listUpIpv4Interfaces()
         statusHolder.update {
             it.copy(
+                localInterfaces = ifaces,
                 wifiLockHeld = wifiHeld,
                 wifiLockMode = wifiMode,
                 wakeLockHeld = wakeHeld,

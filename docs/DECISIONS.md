@@ -70,3 +70,18 @@
 ### D13. Single-Instance Mutex & First-Run Secret Visibility
 - **Decision:** Guard startup with `Local\PhonePeriph.PcAgent.SingleInstance` `Mutex`. Generate the 32-byte Base64 `secret` only when `config.json` lacks one, exposing `FirstRunSecret` in `AgentConfigStore` for that first-run session only so `LogForm` displays it with a `Copy` button once.
 - **Rationale:** Ensures second launches exit immediately without disturbing the running tray instance, and prevents re-exposing the secret in the UI on subsequent runs.
+
+---
+
+## Stage 3 — The Link
+
+### D14. Android 16 Local Network Access Rules (`ACCESS_LOCAL_NETWORK`)
+- **Finding & Source:** Per [Android Developer Docs — Local Network Protections](https://developer.android.com/privacy-and-security/local-network-permission), **Android 16 (API 36)** introduced Local Network Protections as an **opt-in** compatibility change (`adb shell am compat enable RESTRICT_LOCAL_NETWORK com.phoneperiph`). Apps targeting Android 16 (`targetSdk = 36`) retain implicit LAN/USB-tether socket access via `INTERNET` without a runtime prompt. Mandatory enforcement of `android.permission.ACCESS_LOCAL_NETWORK` (under Nearby Devices) begins in **Android 17 (API 37)**.
+- **Impact:** If the PC cannot reach `0.0.0.0:47800` on Android 16, it is not blocked by `ACCESS_LOCAL_NETWORK` unless `RESTRICT_LOCAL_NETWORK` was manually enabled via `am compat`; check Windows Firewall, USB tethering IP/subnet, or AP isolation on Wi-Fi.
+
+### D15. TCP Socket Options, Write Timeouts & Authenticated Session Replacement
+- **Decision:** Both `TcpTransport` implementations set `TCP_NODELAY` (`NoDelay = true`) and `SO_KEEPALIVE` (`KeepAlive = true`). Because `java.net.Socket.setSoTimeout` only applies to reads, Android `TcpTransport` enforces the 5 s write timeout via coroutine `withTimeout` + closing the socket on stall.
+- **Session Replacement:** `LinkService` (port `47800`, `0.0.0.0`) only replaces the active authenticated `ProtocolSession` *after* a newly accepted connection completes mutual authentication (`AuthOk` sent and received), preventing unauthenticated clients from dropping an active session. Failed auth attempts are rate-limited per remote IP (`AuthRateLimiter`: 3 failures / 60 s -> 15 s block).
+
+### D16. Priority Outbound Queuing
+- **Decision:** Both `ProtocolSession` implementations route `control` (`0`), `mouse` (`4`), and `keyboard` (`5`) frames through a high-priority outbound channel drained strictly before the normal-priority channel (`mic` `1`, `pcAudio` `2`, `phoneAudio` `3`).

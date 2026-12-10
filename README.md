@@ -38,9 +38,9 @@ Target devices: **OnePlus 11 (Android 16, compileSdk/targetSdk 36)** and **Windo
 - **Stage 0 — Scaffolding** *(done)*: Repo structure, docs stubs (`DECISIONS.md`, `PROTOCOL.md`, `SPIKES.md`), `.gitignore`, `README.md`, and git initialization.
 - **Stage 1 — Protocol Only** *(done)*: `docs/PROTOCOL.md` single source of truth, `protocol-vectors/` golden vectors, pure JVM `android/protocol` (`:protocol`), and `.NET 8` `windows/Protocol` (`PhonePeriph.Protocol`). No sockets, no UI.
 - **Stage 2A — Android Skeleton** *(current)*: `:app` in `Phone/` (`com.phoneperiph`) with Gradle version catalog (`compileSdk/targetSdk 36`, `minSdk 29`), Hilt + KSP, Room (`PairedDevice`, `AppSettingsEntity`, `SessionLog`), `LogBuffer` (2000-line `StateFlow` ring buffer), extension seams (`Transport`, `EndpointResolver`, `Feature`, `FeatureRegistry`, `AudioCaptureBackend`, `AudioCodec`, `SettingsStore`) + dummy `echo` feature, `LinkService` (`connectedDevice` base FGS type), `BootReceiver`, and plain Compose UI. No networking yet.
-- **Stage 2B — Phone Mic -> PC Virtual Mic**: Transport layer + mic capture on Android 16 (S1) and VB-Cable sink on Windows (S2).
-- **Stage 3 — PC Audio -> Phone Speaker**: Windows process loopback with exclusion (S4) and Android audio playback.
-- **Stage 4 — Phone Audio -> PC Speakers**: `AudioPlaybackCapture` (S3) and PC playback mixing.
+- **Stage 2B — Windows Skeleton** *(done)*: Tray app, `config.json`, rolling logs, mirrored interfaces.
+- **Stage 3 — The Link (No Audio)** *(current)*: Android `LinkService` TCP listener (`0.0.0.0:47800`), `ProtocolSession` (priority queue, mutual auth, 1 s Ping/Pong, 60 s RTT stats, `SessionLog` in Room), local IPv4 interface list on phone UI, Windows `TcpTransport` + `ConnectionManager` (`Idle -> Connecting -> Authenticating -> Connected -> Reconnecting`), and state-colored tray icon.
+- **Stage 4 — Phone Mic -> PC Virtual Mic**: Mic capture on Android 16 (S1) and VB-Cable sink on Windows (S2).
 - **Stage 5 — Air Mouse & Keyboard (HID)**: Gyroscope air mouse and keyboard input from phone to PC.
 - **Stage 6 — Hardening & Diagnostics**: End-to-end latency/drift measurement, ring-buffer/rolling-file logging, and OxygenOS resilience verification.
 
@@ -92,3 +92,10 @@ Verified directly on **OnePlus 11 (`CPH2447`, OxygenOS `CPH2447_16.0.5.1302(EX01
 2. **Room persistence after force-stop:** Type a `Host` (e.g. `192.168.1.50`) and `Secret`, wait ~1 second, open Android **App info** -> **Force stop**, then relaunch PhonePeriph. Confirm `Host` and `Secret` are still populated and logged as `Loaded Room config`.
 3. **Service + 10-minute screen-off survival:** Tap **Start service**. Confirm notification appears (`PhonePeriph LinkService`), status line shows `Service: RUNNING | FGS: connectedDevice`, `Features: echo=Active`, `WifiLock: true (WIFI_MODE_FULL_LOW_LATENCY)`, `WakeLock: true (PARTIAL_WAKE_LOCK)`. Lock the screen for **10 minutes**, unlock, and check the scrolling log view for continuous 15-second `HEARTBEAT` entries and `SCREEN_OFF` / `SCREEN_ON` logs with no process restart.
 4. **Boot auto-start (S7):** With the service/app previously opened (not force-stopped), reboot the OnePlus 11, unlock, and check `adb logcat -d -s "PhonePeriph/BootReceiver:*" "PhonePeriph/LinkService:*"` (or check if the `PhonePeriph LinkService` notification started automatically). Record whether `BootReceiver` succeeded or threw an exception on your build in `docs/SPIKES.md` (S7).
+
+### 5. Stage 3 Manual Verification Checklist (Human — Phone <-> PC Link)
+1. **Install & Launch Phone:** Build and install `Phone\app\build\outputs\apk\debug\app-debug.apk` on OnePlus 11. Open PhonePeriph, paste the 44-char Base64 secret from Windows (`%AppData%\PhonePeriph\config.json` or **Show log**), and tap **Start service**.
+2. **Read Phone IPv4:** Check the `IPs:` line on the phone screen (tap **Refresh IPs** after enabling USB tethering if needed) to read the USB-tether (`rndis0` / `ncm*`) or Wi-Fi (`wlan0`) IPv4 address.
+3. **Configure & Run PC Agent:** Put the phone's IPv4 address into `"phoneHost"` in `%AppData%\PhonePeriph\config.json`, then run `windows\Agent\bin\Debug\net8.0-windows\PhonePeriph.Agent.exe`.
+4. **Verify Link & RTT:** Confirm the Windows tray icon turns **Green** (`PhonePeriph: Connected (...)`), both Android and Windows logs print `RTT(60s ...)` every 5 s, and the phone screen shows `Session: Authenticated(...)` with live `last / ewma / p50 / p95` RTT values.
+5. **Verify Reconnect & SessionLog:** Tap **Stop service** on the phone (or unplug USB); confirm the Windows tray icon turns **OrangeRed** (`Reconnecting`) and dials back with 1 s -> 5 s backoff. Tap **Start service** again and confirm it reconnects automatically.

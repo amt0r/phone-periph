@@ -112,4 +112,11 @@ Validation log for real-device and OS-level assumptions on **OnePlus 11 (Android
   - First-run 32-byte Base64 secret displayed once with **Copy** button and copied to clipboard; hidden on subsequent launches.
   - Live log and rolling file log (`%AppData%\PhonePeriph\logs\`) plus `config.json` (`%AppData%\PhonePeriph\`) verified.
   - Second launch exits immediately via single-instance `Mutex` without duplicate tray icons.
-  - `Autostart` (`HKCU\...\Run`) verified across Windows logoff/logon. 
+  - `Autostart` (`HKCU\...\Run`) verified across Windows logoff/logon.
+
+---
+
+## Stage 3 — The Link (TCP + Mutual Auth + Ping/RTT + ConnectionManager)
+- **Status:** Implemented `TcpTransport`, `ProtocolSession` (priority outbound queue, channel mux, responder/initiator mutual auth, 1 s Ping/Pong, 60 s `RttTracker`), `AuthRateLimiter`, `LinkService` TCP listener (`0.0.0.0:47800`), Room `SessionLog` recording, local IPv4 interface enumeration in Compose UI, Windows `ConnectionManager` (`Idle -> Connecting -> Authenticating -> Connected -> Reconnecting` with 1 s -> 5 s backoff), and state-colored tray icon/tooltip.
+- **Result:** PASS *(host unit tests only — `:protocol:test` + `:app:testDebugUnitTest` (7/7, including `ProtocolSessionTest` garbage bytes, oversize frame, wrong secret, disconnect mid-frame, and mutual auth/ping/pong) and .NET 8 `Protocol.Tests` (14/14) + `Agent.Tests` (9/9) all pass)*.
+- **Pending Human Device Verification:** End-to-end OnePlus 11 <-> Windows 11 link over USB tethering and LAN Wi-Fi (`S5`, `S6`).

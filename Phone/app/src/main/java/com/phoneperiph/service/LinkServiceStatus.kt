@@ -1,5 +1,8 @@
 package com.phoneperiph.service
 
+import com.phoneperiph.session.RttStats
+import com.phoneperiph.session.SessionState
+import com.phoneperiph.transport.LocalNetworkInterface
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -10,6 +13,11 @@ data class LinkServiceStatus(
     val running: Boolean = false,
     val startReason: String? = null,
     val fgsType: String = "none",
+    val listeningPort: Int? = null,
+    val sessionState: SessionState = SessionState.Idle,
+    val peerEndpoint: String? = null,
+    val rttStats: RttStats = RttStats(),
+    val localInterfaces: List<LocalNetworkInterface> = emptyList(),
     val wifiLockHeld: Boolean = false,
     val wifiLockMode: String = "none",
     val wakeLockHeld: Boolean = false,

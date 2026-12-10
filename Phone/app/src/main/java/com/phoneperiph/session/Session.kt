@@ -22,9 +22,11 @@ sealed interface SessionState {
 interface Session {
     val sessionId: String
     val state: StateFlow<SessionState>
+    val rttStats: StateFlow<RttStats>
 
     suspend fun sendFrame(frame: Frame)
     fun incomingFrames(channel: Int): Flow<Frame>
+    suspend fun close(reason: String = "closed")
 }
 
 /**
@@ -39,11 +41,18 @@ class LocalStubSession(
     )
     override val state: StateFlow<SessionState> = _state.asStateFlow()
 
+    private val _rttStats = MutableStateFlow(RttStats())
+    override val rttStats: StateFlow<RttStats> = _rttStats.asStateFlow()
+
     override suspend fun sendFrame(frame: Frame) {
         logBuffer.d(TAG, "StubSession drop outbound frame channel=${frame.channel} len=${frame.payload.size}")
     }
 
     override fun incomingFrames(channel: Int): Flow<Frame> = emptyFlow()
+
+    override suspend fun close(reason: String) {
+        _state.value = SessionState.Closed(reason)
+    }
 
     companion object {
         private const val TAG = "StubSession"
