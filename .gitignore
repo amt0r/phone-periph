@@ -1,0 +1,57 @@
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Android Studio / Gradle
+*.iml
+.gradle/
+**/build/
+local.properties
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+*.log
+proguard/
+lint/
+
+# IntelliJ / Android Studio IDE
+.idea/
+!.idea/codeStyles/
+!.idea/runConfigurations/
+
+# Visual Studio / .NET
+.vs/
+**/bin/
+**/obj/
+*.user
+*.userosscache
+*.sln.docstates
+*.suo
+*.nupkg
+*.snupkg
+*.vsidx
+TestResults/
+bld/
+[Dd]ebug/
+[Rr]elease/
+x64/
+x86/
+[Aa]rm/
+[Aa]rm64/
+*.rsuser
+*.cache
+*.VC.db
+*.VC.opendb
+*.opensdf
+*.sdf
+*.opendb
+*.dbmdl
+*.jfm
+packages/
+artifacts/

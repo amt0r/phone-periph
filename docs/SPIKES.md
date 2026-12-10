@@ -1,0 +1,81 @@
+# Research Spikes — PhonePeriph
+
+Validation log for real-device and OS-level assumptions on **OnePlus 11 (Android 16, compileSdk/targetSdk 36)** and **Windows 11 PC**.
+
+## Spike Template
+
+```markdown
+## S<N> — <Title>
+- **Hypothesis:** 
+- **Setup:** device + OS build + PC build
+- **Procedure:** 
+- **Result:** PASS | PARTIAL | FAIL
+- **Numbers:** 
+- **Notes:** 
+- **Fallback:** 
+```
+
+---
+
+## S1 — Mic foreground-service lifecycle on Android 16
+- **Hypothesis:** 
+- **Setup:** 
+- **Procedure:** 
+- **Result:** 
+- **Numbers:** 
+- **Notes:** 
+- **Fallback:** 
+
+## S2 — VB-Cable as mic in Discord/Teams
+- **Hypothesis:** 
+- **Setup:** 
+- **Procedure:** 
+- **Result:** 
+- **Numbers:** 
+- **Notes:** 
+- **Fallback:** 
+
+## S3 — AudioPlaybackCapture audio-only, lock-screen behavior, which apps are captured
+- **Hypothesis:** 
+- **Setup:** 
+- **Procedure:** 
+- **Result:** 
+- **Numbers:** 
+- **Notes:** 
+- **Fallback:** 
+
+## S4 — Process loopback with exclusion on this Windows build
+- **Hypothesis:** 
+- **Setup:** 
+- **Procedure:** 
+- **Result:** 
+- **Numbers:** 
+- **Notes:** 
+- **Fallback:** 
+
+## S5 — USB tethering auto-detection on OnePlus
+- **Hypothesis:** 
+- **Setup:** 
+- **Procedure:** 
+- **Result:** 
+- **Numbers:** 
+- **Notes:** 
+- **Fallback:** 
+
+## S6 — Latency and clock drift Wi-Fi vs USB
+- **Hypothesis:** 
+- **Setup:** 
+- **Procedure:** 
+- **Result:** 
+- **Numbers:** 
+- **Notes:** 
+- **Fallback:** 
+
+## S7 — OxygenOS background killing and post-reboot behavior
+- **Hypothesis:** 
+- **Setup:** 
+- **Procedure:** 
+- **Result:** 
+- **Numbers:** 
+- **Notes:** 
+- **Fallback:** 
