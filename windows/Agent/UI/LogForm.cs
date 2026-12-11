@@ -11,6 +11,7 @@ public sealed class LogForm : Form
     private readonly LogBuffer _logBuffer;
     private readonly AgentConfigStore _configStore;
     private readonly IFeatureRegistry _featureRegistry;
+    private readonly MicFeature _micFeature;
     private readonly ILogger<LogForm> _logger;
 
     private readonly Label _statusLabel;
@@ -24,11 +25,13 @@ public sealed class LogForm : Form
         LogBuffer logBuffer,
         AgentConfigStore configStore,
         IFeatureRegistry featureRegistry,
+        MicFeature micFeature,
         ILogger<LogForm> logger)
     {
         _logBuffer = logBuffer;
         _configStore = configStore;
         _featureRegistry = featureRegistry;
+        _micFeature = micFeature;
         _logger = logger;
 
         Text = "PhonePeriph Agent — Log & State";
@@ -67,6 +70,21 @@ public sealed class LogForm : Form
 
         stack.Controls.Add(_statusLabel);
         stack.Controls.Add(_featuresLabel);
+
+        var controlsBar = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            Margin = new Padding(0, 4, 0, 2)
+        };
+        var startMicButton = new Button { Text = "Start Mic", AutoSize = true };
+        startMicButton.Click += async (_, _) => await _micFeature.RequestStartMicAsync();
+        var stopMicButton = new Button { Text = "Stop Mic", AutoSize = true };
+        stopMicButton.Click += async (_, _) => await _micFeature.RequestStopMicAsync();
+        controlsBar.Controls.Add(startMicButton);
+        controlsBar.Controls.Add(stopMicButton);
+        stack.Controls.Add(controlsBar);
 
         if (!string.IsNullOrEmpty(_configStore.FirstRunSecret))
         {

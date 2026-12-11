@@ -91,6 +91,9 @@ private fun MainScreen(viewModel: MainViewModel = viewModel()) {
             },
             onStartService = viewModel::startService,
             onStopService = viewModel::stopService,
+            onStartMic = viewModel::startMic,
+            onStopMic = viewModel::stopMic,
+            onToggleMicSource = viewModel::toggleMicAudioSource,
             onRefreshInterfaces = viewModel::refreshNetworkInterfaces,
             onOpenBatterySettings = {
                 val appInfoIntent = Intent(
@@ -124,6 +127,9 @@ private fun MainContent(
     onGrantPermissions: () -> Unit,
     onStartService: () -> Unit,
     onStopService: () -> Unit,
+    onStartMic: () -> Unit,
+    onStopMic: () -> Unit,
+    onToggleMicSource: () -> Unit,
     onRefreshInterfaces: () -> Unit,
     onOpenBatterySettings: () -> Unit
 ) {
@@ -235,6 +241,29 @@ private fun MainContent(
                 onClick = onRefreshInterfaces
             ) {
                 Text("Refresh IPs")
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                onClick = onStartMic,
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Start Mic")
+            }
+            OutlinedButton(
+                onClick = onStopMic,
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Stop Mic")
+            }
+            OutlinedButton(
+                onClick = onToggleMicSource
+            ) {
+                Text(if (state.micAudioSource.name == "MIC") "Src: MIC" else "Src: VOICE_COMM")
             }
         }
 

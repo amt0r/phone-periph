@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using PhonePeriph.Agent.Audio;
 using PhonePeriph.Agent.Config;
 using PhonePeriph.Agent.Features;
 using PhonePeriph.Agent.Logging;
@@ -62,6 +63,10 @@ internal static class Program
 
         services.AddSingleton<Func<ITransport>>(_ => () => new TcpTransport());
         services.AddSingleton<ISession, LocalStubSession>();
+        services.AddSingleton<IVirtualMicSink, VbCableSink>();
+        services.AddSingleton<IVirtualMicSink, WavFileSink>();
+        services.AddSingleton<MicFeature>();
+        services.AddSingleton<IFeature>(sp => sp.GetRequiredService<MicFeature>());
         services.AddSingleton<IFeature, EchoFeature>();
         services.AddSingleton<IFeatureRegistry, FeatureRegistry>();
         services.AddSingleton<ConnectionManager>();

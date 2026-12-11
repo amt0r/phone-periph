@@ -99,3 +99,26 @@ Verified directly on **OnePlus 11 (`CPH2447`, OxygenOS `CPH2447_16.0.5.1302(EX01
 3. **Configure & Run PC Agent:** Put the phone's IPv4 address into `"phoneHost"` in `%AppData%\PhonePeriph\config.json`, then run `windows\Agent\bin\Debug\net8.0-windows\PhonePeriph.Agent.exe`.
 4. **Verify Link & RTT:** Confirm the Windows tray icon turns **Green** (`PhonePeriph: Connected (...)`), both Android and Windows logs print `RTT(60s ...)` every 5 s, and the phone screen shows `Session: Authenticated(...)` with live `last / ewma / p50 / p95` RTT values.
 5. **Verify Reconnect & SessionLog:** Tap **Stop service** on the phone (or unplug USB); confirm the Windows tray icon turns **OrangeRed** (`Reconnecting`) and dials back with 1 s -> 5 s backoff. Tap **Start service** again and confirm it reconnects automatically.
+
+---
+
+### Stage 4 — Phone Microphone -> PC Virtual Mic (`S1`, `S2`)
+
+#### Prerequisites
+- Install **VB-Audio Virtual Cable** on Windows 11 (creates `CABLE Input` playback and `CABLE Output` recording devices).
+- On the phone, tap **Grant permissions** and allow `RECORD_AUDIO` and `POST_NOTIFICATIONS`.
+
+#### How to Run & Manual Test
+1. **Verify Without VB-Cable (Optional `WavFileSink`):**
+   - Set `"useWavFileSink": true` in `%AppData%\PhonePeriph\config.json`, restart `PhonePeriph.Agent.exe`, connect to the phone, and click **Start Mic** in `LogForm` (or tray menu).
+   - Speak into the phone for a few seconds, click **Stop Mic**, and play `%AppData%\PhonePeriph\mic-capture.wav`.
+2. **Verify Live Virtual Mic (`VbCableSink`):**
+   - Ensure `"useWavFileSink": false` (default) and `"virtualMicDeviceName": "CABLE Input"` in `config.json`.
+   - Connect PC Agent to Phone (`Connected` green tray icon) and click **Start Mic** in `LogForm` (or tap **Start Mic** on the phone).
+   - Confirm 1 s stats logs appear on both sides (`Mic jitter: depth=...ms underruns=... overruns=... rms=... dBFS` on PC; `Mic(MIC/tx): fps=50 ... rms=... dBFS` on Phone).
+   - Optionally toggle **Src: MIC / VOICE_COMM** on the phone to compare `AudioSource.MIC` vs `VOICE_COMMUNICATION`.
+   - Open **Windows Settings -> System -> Sound -> Input -> CABLE Output** and verify the input meter moves when speaking into the phone.
+   - Record from **CABLE Output** in **Audacity** and run a **Discord** or **Microsoft Teams** mic test call.
+3. **Verify Android 16 Mic Foreground Service Paths (Spike S1):**
+   - **Path (a) — Visible Activity:** With `MainActivity` open, tap **Start Mic** and verify `FGS promote(microphone) SUCCEEDED path=activity_button` in the app log.
+   - **Path (b) — Background + Screen Off:** Tap **Stop Mic**, press Home to background the app, turn the screen **off**, then expand the `PhonePeriph LinkService` notification and tap **Mic BG**. Unlock and check the app log for whether `FGS promote(microphone)` succeeded or threw `ForegroundServiceStartNotAllowedException` / `SecurityException`. If blocked, tap **Mic Tramp** to verify the `MicTrampolineActivity` fallback.

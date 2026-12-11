@@ -1,15 +1,20 @@
 package com.phoneperiph.audio
 
+import android.media.MediaRecorder
 import kotlinx.coroutines.flow.Flow
 
 /**
- * Audio capture backend seam (Stage 2B adds Standard AudioRecord; Privileged/ADB impl can be added later
+ * Audio capture backend seam (Stage 4 adds Standard AudioRecord; Privileged/ADB impl can be added later
  * without modifying features).
  */
 interface AudioCaptureBackend {
     val id: String
     fun isAvailable(): Boolean
-    suspend fun startCapture(sampleRate: Int, channels: Int): Flow<ByteArray>
+    fun startCapture(
+        sampleRate: Int,
+        channels: Int,
+        audioSource: Int = MediaRecorder.AudioSource.MIC
+    ): Flow<ByteArray>
     suspend fun stopCapture()
 }
 

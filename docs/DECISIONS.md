@@ -89,3 +89,20 @@
 ### D17. `config.json` Base64 Secret Escaping (`\u002B`)
 - **Finding:** `System.Text.Json` with default `JavaScriptEncoder.Default` escapes `+` in Base64 strings as `\u002B` when writing `config.json`. Copying directly from `config.json` requires replacing `\u002B` with `+`, whereas the **Copy** button in `LogForm` copies the raw unescaped Base64 string.
 - **Follow-up:** Switch `AgentConfigStore.JsonOptions` to `JavaScriptEncoder.UnsafeRelaxedJsonEscaping` in the next build so `config.json` writes `+` literally.
+
+---
+
+## Stage 4 — Microphone (Phone -> PC Virtual Mic)
+
+### D18. `NAudio 2.2.1` WASAPI Shared Mode + `BufferedWaveProvider` (`VbCableSink`)
+- **Decision:** Add `NAudio` `2.2.1` ([NuGet NAudio 2.2.1](https://www.nuget.org/packages/NAudio/2.2.1)) to `PhonePeriph.Agent.csproj` (`net8.0-windows`). `VbCableSink` enumerates active WASAPI render endpoints (`DataFlow.Render`) matching `virtualMicDeviceName` (`"CABLE Input"` default) and opens `WasapiOut` in `AudioClientShareMode.Shared` (`useEventSync = true`, `latency = 40` ms) backed by a `BufferedWaveProvider` (`ReadFully = true`, `DiscardOnBufferOverflow = true`).
+- **Rationale:** `WasapiOut` in shared mode automatically handles PCM format conversion (e.g., `48000 Hz` mono PCM16 from the phone to the VB-Cable device mix format) without manual resamplers or kernel drivers. `WavFileSink` (`WaveFileWriter`) provides an independent disk-verification sink when `useWavFileSink = true`.
+
+### D19. Android 16 `FOREGROUND_SERVICE_TYPE_MICROPHONE` Promotion & Notification Fallback
+- **Decision:** `LinkService` starts with `connectedDevice` base type and promotes to `connectedDevice | microphone` when `MicFeature` starts (`ServiceCompat.startForeground`). Two start paths are wired:
+  - **(a) Activity button:** `MainActivity` **"Start Mic"** sends `ACTION_START_MIC` (`reason = "activity_button"`).
+  - **(b) Notification action (background + screen off):** Notification action **"Mic BG"** sends `PendingIntent.getForegroundService(..., ACTION_START_MIC, reason = "notification_bg")`. If `startForeground(..., microphone)` throws (`ForegroundServiceStartNotAllowedException` / `SecurityException`), `LinkService` logs the exact exception and falls back to `MicTrampolineActivity` (translucent trampoline activity launched from **"Mic Tramp"** `PendingIntent.getActivity(...)`).
+- **Source:** [Android FGS While-in-Use Restrictions](https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start) — `microphone` is a while-in-use FGS type requiring `RECORD_AUDIO` and a valid foreground/notification exemption.
+
+### D20. `AgentConfigStore` JSON Escaping Fix
+- **Decision:** Updated `AgentConfigStore.JsonOptions` to `JavaScriptEncoder.UnsafeRelaxedJsonEscaping` (resolving D17 so `+` in Base64 secrets is written literally to `config.json`).

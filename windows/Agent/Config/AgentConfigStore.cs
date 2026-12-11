@@ -36,6 +36,15 @@ public sealed class AgentConfigModel
     [JsonPropertyName("phoneHost")]
     public string PhoneHost { get; set; } = string.Empty;
 
+    [JsonPropertyName("virtualMicDeviceName")]
+    public string VirtualMicDeviceName { get; set; } = "CABLE Input";
+
+    [JsonPropertyName("useWavFileSink")]
+    public bool UseWavFileSink { get; set; }
+
+    [JsonPropertyName("wavSinkOutputPath")]
+    public string WavSinkOutputPath { get; set; } = string.Empty;
+
     [JsonPropertyName("settings")]
     public SettingsSection Settings { get; set; } = new();
 }
@@ -53,7 +62,8 @@ public sealed class AgentConfigStore : ISettingsStore
 {
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
-        WriteIndented = true
+        WriteIndented = true,
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
 
     private readonly AgentPaths _paths;
@@ -122,6 +132,10 @@ public sealed class AgentConfigStore : ISettingsStore
             }
 
             config.PhoneHost ??= string.Empty;
+            config.VirtualMicDeviceName = string.IsNullOrWhiteSpace(config.VirtualMicDeviceName)
+                ? "CABLE Input"
+                : config.VirtualMicDeviceName;
+            config.WavSinkOutputPath ??= string.Empty;
             config.Settings ??= new SettingsSection();
             config.Settings.Doc ??= new JsonObject();
             if (config.Settings.Version < 1)

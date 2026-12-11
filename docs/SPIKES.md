@@ -25,22 +25,29 @@ Validation log for real-device and OS-level assumptions on **OnePlus 11 (Android
 ---
 
 ## S1 — Mic foreground-service lifecycle on Android 16
-- **Hypothesis:** 
-- **Setup:** 
-- **Procedure:** 
-- **Result:** 
-- **Numbers:** 
-- **Notes:** 
-- **Fallback:** 
+- **Hypothesis:** Promoting `LinkService` to `FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE | FOREGROUND_SERVICE_TYPE_MICROPHONE` succeeds from a visible activity button (Path a), whereas a background notification `PendingIntent.getForegroundService` while the screen is off (Path b) either succeeds via notification exemption or throws `ForegroundServiceStartNotAllowedException` / `SecurityException` and requires the `MicTrampolineActivity` fallback.
+- **Setup:** OnePlus 11 (`CPH2447`, Android 16, `compileSdk/targetSdk 36`), `RECORD_AUDIO` and `POST_NOTIFICATIONS` granted.
+- **Procedure:**
+  1. Path (a): With `MainActivity` visible and `LinkService` running, tap **Start Mic** (`activity_button`) and inspect `LogBuffer` / `dumpsys activity services com.phoneperiph`.
+  2. Path (b): Stop Mic, background the app, turn the screen **off**, then tap **Mic BG** (`notification_bg`) from the lock-screen / shade notification; inspect `LogBuffer` for `FGS promote(microphone) SUCCEEDED` or `FAILED` + exception class.
+  3. If Path (b) fails, tap **Mic Tramp** (`notification_trampoline`) to verify `MicTrampolineActivity` fallback.
+- **Result:** PENDING REAL-DEVICE TEST *(code and logging implemented; awaiting OnePlus 11 run)*
+- **Numbers:** —
+- **Notes:** —
+- **Fallback:** `MicTrampolineActivity` (translucent activity launched via notification `PendingIntent.getActivity`) starts `LinkService` with `ACTION_START_MIC` and immediately calls `finish()`.
 
 ## S2 — VB-Cable as mic in Discord/Teams
-- **Hypothesis:** 
-- **Setup:** 
-- **Procedure:** 
-- **Result:** 
-- **Numbers:** 
-- **Notes:** 
-- **Fallback:** 
+- **Hypothesis:** `VbCableSink` (`NAudio` `WasapiOut` shared mode -> `CABLE Input`) routes 48 kHz mono PCM16 phone mic audio into `CABLE Output` with clean intelligibility and no audible glitches in Windows Sound settings, Audacity, and Discord/Teams test calls.
+- **Setup:** Windows 11 PC with VB-Audio Virtual Cable installed, `PhonePeriph.Agent.exe` connected to OnePlus 11.
+- **Procedure:**
+  1. Connect PC Agent to Phone (`Connected` green tray icon) and click **Start Mic** in `LogForm` (or tray menu).
+  2. Speak into phone; observe `Mic jitter:` + `rms=... dBFS` logs once per second on PC and `Mic(...): fps=50` on Phone.
+  3. Open Windows Sound settings -> Input -> `CABLE Output` and verify the level meter moves.
+  4. Record from `CABLE Output` in Audacity and run a Discord or Teams mic test call.
+- **Result:** PENDING REAL-DEVICE TEST *(PC unit tests for `AudioJitterBuffer` + `WavFileSink` pass; awaiting live VB-Cable + Discord/Teams verification)*
+- **Numbers:** —
+- **Notes:** `WavFileSink` (`"useWavFileSink": true` in `config.json`) writes `%AppData%\PhonePeriph\mic-capture.wav` for testing without VB-Cable.
+- **Fallback:** Adjust `BufferedWaveProvider.BufferDuration` / `AudioJitterBuffer` target (`60 ms`) if underruns occur over Wi-Fi, or use USB tethering (S6).
 
 ## S3 — AudioPlaybackCapture audio-only, lock-screen behavior, which apps are captured
 - **Hypothesis:** 

@@ -11,6 +11,8 @@ import com.phoneperiph.data.LinkConfigRepository
 import com.phoneperiph.data.LogBuffer
 import com.phoneperiph.feature.FeatureRegistry
 import com.phoneperiph.feature.FeatureState
+import com.phoneperiph.feature.MicAudioSource
+import com.phoneperiph.feature.MicFeature
 import com.phoneperiph.service.LinkService
 import com.phoneperiph.service.LinkServiceStatus
 import com.phoneperiph.service.LinkServiceStatusHolder
@@ -40,6 +42,7 @@ data class MainUiState(
     val featureStates: Map<String, FeatureState> = emptyMap(),
     val permissionSummary: PermissionSummary = PermissionSummary(),
     val localInterfaces: List<LocalNetworkInterface> = emptyList(),
+    val micAudioSource: MicAudioSource = MicAudioSource.MIC,
     val logLines: List<String> = emptyList()
 )
 
@@ -49,7 +52,8 @@ class MainViewModel @Inject constructor(
     private val repository: LinkConfigRepository,
     private val logBuffer: LogBuffer,
     private val serviceStatusHolder: LinkServiceStatusHolder,
-    private val featureRegistry: FeatureRegistry
+    private val featureRegistry: FeatureRegistry,
+    private val micFeature: MicFeature
 ) : ViewModel() {
 
     private val hostInput = MutableStateFlow("")
@@ -66,6 +70,7 @@ class MainViewModel @Inject constructor(
         featureRegistry.states,
         permissionSummary,
         localInterfaces,
+        micFeature.audioSource,
         logBuffer.lines
     ) { values ->
         @Suppress("UNCHECKED_CAST")
@@ -78,7 +83,8 @@ class MainViewModel @Inject constructor(
             featureStates = values[3] as Map<String, FeatureState>,
             permissionSummary = values[4] as PermissionSummary,
             localInterfaces = status.localInterfaces.ifEmpty { fallbackIfaces },
-            logLines = values[6] as List<String>
+            micAudioSource = values[6] as MicAudioSource,
+            logLines = values[7] as List<String>
         )
     }.stateIn(
         scope = viewModelScope,
@@ -154,6 +160,34 @@ class MainViewModel @Inject constructor(
     fun stopService() {
         logBuffer.i(TAG, "User tapped Stop service")
         appContext.stopService(LinkService.createStopIntent(appContext))
+    }
+
+    fun startMic() {
+        logBuffer.i(TAG, "User tapped Start Mic (activity_button)")
+        try {
+            ContextCompat.startForegroundService(
+                appContext,
+                LinkService.createStartMicIntent(appContext, reason = "activity_button")
+            )
+        } catch (t: Throwable) {
+            logBuffer.e(TAG, "Failed to start Mic via LinkService", t)
+        }
+    }
+
+    fun stopMic() {
+        logBuffer.i(TAG, "User tapped Stop Mic")
+        viewModelScope.launch {
+            micFeature.stopLocal(trigger = "activity_button")
+        }
+    }
+
+    fun toggleMicAudioSource() {
+        val next = if (micFeature.audioSource.value == MicAudioSource.MIC) {
+            MicAudioSource.VOICE_COMMUNICATION
+        } else {
+            MicAudioSource.MIC
+        }
+        micFeature.setAudioSource(next)
     }
 
     fun refreshNetworkInterfaces() {

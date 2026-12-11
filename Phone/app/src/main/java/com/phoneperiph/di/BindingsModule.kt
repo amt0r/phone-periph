@@ -1,12 +1,14 @@
 package com.phoneperiph.di
 
 import com.phoneperiph.audio.AudioCaptureBackend
+import com.phoneperiph.audio.StandardAudioCaptureBackend
 import com.phoneperiph.data.RoomSettingsStore
 import com.phoneperiph.data.SettingsStore
 import com.phoneperiph.feature.DefaultFeatureRegistry
 import com.phoneperiph.feature.EchoFeature
 import com.phoneperiph.feature.Feature
 import com.phoneperiph.feature.FeatureRegistry
+import com.phoneperiph.feature.MicFeature
 import com.phoneperiph.transport.EndpointResolver
 import com.phoneperiph.transport.Transport
 import dagger.Binds
@@ -34,6 +36,16 @@ abstract class BindingsModule {
     @IntoMap
     @StringKey(EchoFeature.ID)
     abstract fun bindEchoFeature(impl: EchoFeature): Feature
+
+    @Binds
+    @IntoMap
+    @StringKey(MicFeature.ID)
+    abstract fun bindMicFeature(impl: MicFeature): Feature
+
+    @Binds
+    @IntoMap
+    @StringKey(StandardAudioCaptureBackend.ID)
+    abstract fun bindStandardAudioCapture(impl: StandardAudioCaptureBackend): AudioCaptureBackend
 
     @Multibinds
     abstract fun multibindTransports(): Map<String, Transport>

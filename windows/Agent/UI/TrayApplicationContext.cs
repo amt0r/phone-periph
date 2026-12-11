@@ -3,6 +3,7 @@ using System.Drawing;
 using System.Runtime.InteropServices;
 using Microsoft.Extensions.Logging;
 using PhonePeriph.Agent.Config;
+using PhonePeriph.Agent.Features;
 using PhonePeriph.Agent.Session;
 using PhonePeriph.Agent.SystemIntegration;
 
@@ -18,6 +19,7 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly AgentConfigStore _configStore;
     private readonly AutostartManager _autostartManager;
     private readonly ConnectionManager _connectionManager;
+    private readonly MicFeature _micFeature;
     private readonly LogForm _logForm;
     private readonly ILogger<TrayApplicationContext> _logger;
     private readonly SynchronizationContext? _uiSyncContext;
@@ -32,6 +34,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         AgentConfigStore configStore,
         AutostartManager autostartManager,
         ConnectionManager connectionManager,
+        MicFeature micFeature,
         LogForm logForm,
         ILogger<TrayApplicationContext> logger)
     {
@@ -39,6 +42,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _configStore = configStore;
         _autostartManager = autostartManager;
         _connectionManager = connectionManager;
+        _micFeature = micFeature;
         _logForm = logForm;
         _logger = logger;
         _uiSyncContext = SynchronizationContext.Current;
@@ -53,6 +57,8 @@ public sealed class TrayApplicationContext : ApplicationContext
         };
 
         var showLogItem = new ToolStripMenuItem("Show log", null, (_, _) => ShowLogWindow());
+        var startMicItem = new ToolStripMenuItem("Start Mic", null, async (_, _) => await _micFeature.RequestStartMicAsync());
+        var stopMicItem = new ToolStripMenuItem("Stop Mic", null, async (_, _) => await _micFeature.RequestStopMicAsync());
         var openConfigItem = new ToolStripMenuItem("Open config folder", null, (_, _) => OpenConfigFolder());
         _autostartItem = new ToolStripMenuItem("Autostart", null, (_, _) => ToggleAutostart())
         {
@@ -64,6 +70,10 @@ public sealed class TrayApplicationContext : ApplicationContext
         _menu.Items.AddRange(new ToolStripItem[]
         {
             showLogItem,
+            new ToolStripSeparator(),
+            startMicItem,
+            stopMicItem,
+            new ToolStripSeparator(),
             openConfigItem,
             _autostartItem,
             new ToolStripSeparator(),
