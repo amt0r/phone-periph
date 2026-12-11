@@ -106,3 +106,9 @@
 
 ### D20. `AgentConfigStore` JSON Escaping Fix
 - **Decision:** Updated `AgentConfigStore.JsonOptions` to `JavaScriptEncoder.UnsafeRelaxedJsonEscaping` (resolving D17 so `+` in Base64 secrets is written literally to `config.json`).
+
+### D21. Wi-Fi Audio Bufferbloat, Windows Timer Resolution & Stop-Drain Guard
+- **Decision:**
+  - Cap TCP socket `SendBufferSize` / `ReceiveBufferSize` to `32 KB` on both peers, set `trafficClass = 0xB8` (DSCP EF / WMM `AC_VO`) on Android, and bound `ProtocolSession.normalPriorityQueue` to `32` frames (`BufferOverflow.DROP_OLDEST`).
+  - Pre-open `VbCableSink` in `MicFeature.StartAsync` (keeping it open for the session), use `winmm.dll` `timeBeginPeriod(1)` / `timeEndPeriod(1)` around Windows `PeriodicTimer(20 ms)`, and apply a `500 ms` post-stop drain suppression window in `RequestStopMicAsync` so in-flight TCP frames do not re-trigger `_streamActive`.
+- **Rationale:** Real-device testing showed default kernel TCP buffers + `256`-frame app queue caused `15–45 s` RTT bufferbloat and bursty `overruns`/`underruns`, while un-quantized `PeriodicTimer(20 ms)` ticked at `15.6/31.2 ms`. Fixing all three dropped active-stream Wi-Fi RTT `p50` to `~18–22 ms` with clean Discord audio.
