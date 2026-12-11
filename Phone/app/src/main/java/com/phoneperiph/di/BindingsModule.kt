@@ -9,6 +9,7 @@ import com.phoneperiph.feature.EchoFeature
 import com.phoneperiph.feature.Feature
 import com.phoneperiph.feature.FeatureRegistry
 import com.phoneperiph.feature.MicFeature
+import com.phoneperiph.feature.PcAudioFeature
 import com.phoneperiph.transport.EndpointResolver
 import com.phoneperiph.transport.Transport
 import dagger.Binds
@@ -41,6 +42,11 @@ abstract class BindingsModule {
     @IntoMap
     @StringKey(MicFeature.ID)
     abstract fun bindMicFeature(impl: MicFeature): Feature
+
+    @Binds
+    @IntoMap
+    @StringKey(PcAudioFeature.ID)
+    abstract fun bindPcAudioFeature(impl: PcAudioFeature): Feature
 
     @Binds
     @IntoMap

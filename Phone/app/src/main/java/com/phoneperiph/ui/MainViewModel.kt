@@ -13,6 +13,7 @@ import com.phoneperiph.feature.FeatureRegistry
 import com.phoneperiph.feature.FeatureState
 import com.phoneperiph.feature.MicAudioSource
 import com.phoneperiph.feature.MicFeature
+import com.phoneperiph.feature.PcAudioFeature
 import com.phoneperiph.service.LinkService
 import com.phoneperiph.service.LinkServiceStatus
 import com.phoneperiph.service.LinkServiceStatusHolder
@@ -53,7 +54,8 @@ class MainViewModel @Inject constructor(
     private val logBuffer: LogBuffer,
     private val serviceStatusHolder: LinkServiceStatusHolder,
     private val featureRegistry: FeatureRegistry,
-    private val micFeature: MicFeature
+    private val micFeature: MicFeature,
+    private val pcAudioFeature: PcAudioFeature
 ) : ViewModel() {
 
     private val hostInput = MutableStateFlow("")
@@ -188,6 +190,20 @@ class MainViewModel @Inject constructor(
             MicAudioSource.MIC
         }
         micFeature.setAudioSource(next)
+    }
+
+    fun startPcAudio() {
+        logBuffer.i(TAG, "User tapped Start PC Audio")
+        viewModelScope.launch {
+            pcAudioFeature.startLocal(trigger = "activity_button")
+        }
+    }
+
+    fun stopPcAudio() {
+        logBuffer.i(TAG, "User tapped Stop PC Audio")
+        viewModelScope.launch {
+            pcAudioFeature.stopLocal(trigger = "activity_button")
+        }
     }
 
     fun refreshNetworkInterfaces() {

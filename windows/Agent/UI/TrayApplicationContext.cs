@@ -20,6 +20,7 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly AutostartManager _autostartManager;
     private readonly ConnectionManager _connectionManager;
     private readonly MicFeature _micFeature;
+    private readonly PcAudioFeature _pcAudioFeature;
     private readonly LogForm _logForm;
     private readonly ILogger<TrayApplicationContext> _logger;
     private readonly SynchronizationContext? _uiSyncContext;
@@ -35,6 +36,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         AutostartManager autostartManager,
         ConnectionManager connectionManager,
         MicFeature micFeature,
+        PcAudioFeature pcAudioFeature,
         LogForm logForm,
         ILogger<TrayApplicationContext> logger)
     {
@@ -43,6 +45,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _autostartManager = autostartManager;
         _connectionManager = connectionManager;
         _micFeature = micFeature;
+        _pcAudioFeature = pcAudioFeature;
         _logForm = logForm;
         _logger = logger;
         _uiSyncContext = SynchronizationContext.Current;
@@ -59,6 +62,8 @@ public sealed class TrayApplicationContext : ApplicationContext
         var showLogItem = new ToolStripMenuItem("Show log", null, (_, _) => ShowLogWindow());
         var startMicItem = new ToolStripMenuItem("Start Mic", null, async (_, _) => await _micFeature.RequestStartMicAsync());
         var stopMicItem = new ToolStripMenuItem("Stop Mic", null, async (_, _) => await _micFeature.RequestStopMicAsync());
+        var startPcAudioItem = new ToolStripMenuItem("Start PC Audio", null, async (_, _) => await _pcAudioFeature.RequestStartPcAudioAsync());
+        var stopPcAudioItem = new ToolStripMenuItem("Stop PC Audio", null, async (_, _) => await _pcAudioFeature.RequestStopPcAudioAsync());
         var openConfigItem = new ToolStripMenuItem("Open config folder", null, (_, _) => OpenConfigFolder());
         _autostartItem = new ToolStripMenuItem("Autostart", null, (_, _) => ToggleAutostart())
         {
@@ -73,6 +78,9 @@ public sealed class TrayApplicationContext : ApplicationContext
             new ToolStripSeparator(),
             startMicItem,
             stopMicItem,
+            new ToolStripSeparator(),
+            startPcAudioItem,
+            stopPcAudioItem,
             new ToolStripSeparator(),
             openConfigItem,
             _autostartItem,

@@ -112,3 +112,18 @@
   - Cap TCP socket `SendBufferSize` / `ReceiveBufferSize` to `32 KB` on both peers, set `trafficClass = 0xB8` (DSCP EF / WMM `AC_VO`) on Android, and bound `ProtocolSession.normalPriorityQueue` to `32` frames (`BufferOverflow.DROP_OLDEST`).
   - Pre-open `VbCableSink` in `MicFeature.StartAsync` (keeping it open for the session), use `winmm.dll` `timeBeginPeriod(1)` / `timeEndPeriod(1)` around Windows `PeriodicTimer(20 ms)`, and apply a `500 ms` post-stop drain suppression window in `RequestStopMicAsync` so in-flight TCP frames do not re-trigger `_streamActive`.
 - **Rationale:** Real-device testing showed default kernel TCP buffers + `256`-frame app queue caused `15–45 s` RTT bufferbloat and bursty `overruns`/`underruns`, while un-quantized `PeriodicTimer(20 ms)` ticked at `15.6/31.2 ms`. Fixing all three dropped active-stream Wi-Fi RTT `p50` to `~18–22 ms` with clean Discord audio.
+
+---
+
+## Stage 5 — PC Audio -> Phone Speaker
+
+### D22. `ILoopbackSource` + `WasapiLoopbackSource` (`NAudio` + `IMMNotificationClient`)
+- **Decision:** Abstract PC loopback capture behind `ILoopbackSource`, with `WasapiLoopbackSource` as the Stage 5 implementation using `NAudio.Wave.WasapiLoopbackCapture` on `DataFlow.Render` (`Role.Multimedia`), `BufferedWaveProvider` + `ToSampleProvider()` + `MonoToStereoSampleProvider` / `MultiplexingSampleProvider` + `WdlResamplingSampleProvider(48000)` + `SampleToWaveProvider16` to emit exact 20 ms (`3840`-byte) 48 kHz stereo PCM16 LE frames regardless of the endpoint mix format.
+- **Device Change Handling:** Register `IMMNotificationClient` via `MMDeviceEnumerator.RegisterEndpointNotificationCallback` (keeping a strong reference for the capture lifetime). `OnDefaultDeviceChanged`, `OnDeviceRemoved`, and `OnDeviceStateChanged` (`Unplugged`/`Disabled`/`NotPresent`) dispatch serialized async re-initialization onto the new default render endpoint and log the transition.
+- **Gap Cadence:** Because WASAPI loopback emits zero bytes when no audio is playing on Windows, `PcAudioFeature` drives a `timeBeginPeriod(1)`-quantized `PeriodicTimer(20 ms)` loop that emits a `FlagGapOrSilence` (`0x0001`, empty payload) frame whenever the loopback queue has no audio frame, keeping the phone jitter buffer from oscillating.
+- **Sources:** [NAudio WasapiLoopbackCapture](https://github.com/naudio/NAudio/blob/master/Docs/WasapiLoopbackCapture.md), [Microsoft Learn — IMMNotificationClient](https://learn.microsoft.com/en-us/windows/win32/api/mmdeviceapi/nn-mmdeviceapi-immnotificationclient).
+
+### D23. Android `AudioTrack` Low-Latency Playback & Drift Control
+- **Decision:** `PcAudioFeature` uses `AudioTrack.Builder` with `USAGE_MEDIA`, `CONTENT_TYPE_MUSIC`, `MODE_STREAM`, `PERFORMANCE_MODE_LOW_LATENCY`, `48000 Hz` stereo `ENCODING_PCM_16BIT`, and `AudioTrack.WRITE_BLOCKING` on a dedicated `THREAD_PRIORITY_AUDIO` thread. It does **not** request audio focus so playback volume tracks the phone's media volume.
+- **Jitter & Drift Control (`PcAudioJitterBuffer`):** Target `60 ms` (3 frames), max `250 ms` (12 frames = `240 ms`), underrun => silence + re-prime, overflow => drop oldest. If depth stays `> target + 40 ms` (`> 100 ms`) for `2 s`, drops one frame; if depth stays `< target - 30 ms` (`< 30 ms`) for `2 s`, repeats one frame. Logs depth, underruns, drops, and estimated drift `ppm` every second.
+- **Source:** [Android Developer Docs — AudioTrack.Builder](https://developer.android.com/reference/android/media/AudioTrack.Builder).

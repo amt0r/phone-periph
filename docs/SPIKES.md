@@ -90,6 +90,12 @@ Validation log for real-device and OS-level assumptions on **OnePlus 11 (Android
 - **Notes:** USB tethering cuts median RTT roughly in half (~9–12 ms vs ~19–22 ms) and reduces p95 tail latency by ~5–6x (~13–15 ms vs ~65–97 ms).
 - **Fallback:** Use Wi-Fi (`wlan0`) when USB tethering cannot be toggled without force-stopping the app.
 
+---
+
+## Stage 5 — PC Audio -> Phone Speaker
+- **Status:** Implemented `ILoopbackSource` + `WasapiLoopbackSource` (`NAudio` `WasapiLoopbackCapture` + `IMMNotificationClient` device change/removal re-init + resampling to 48 kHz stereo PCM16) and `PcAudioFeature` (channel 2, 20 ms cadence with `FlagGapOrSilence` gap markers when silent) on Windows; `PcAudioJitterBuffer` (60 ms target, 250 ms max, 2 s sustained drift control, 1 s stats + drift ppm) and `PcAudioFeature` (`AudioTrack` `USAGE_MEDIA` / `CONTENT_TYPE_MUSIC` / `PERFORMANCE_MODE_LOW_LATENCY`, no audio focus) on Android.
+- **Result:** PENDING HUMAN REAL-DEVICE TEST *(host unit tests pass: Windows `Protocol.Tests` 14/14, `Agent.Tests` 17/17; Android `:protocol:test` + `:app:testDebugUnitTest` + `:app:assembleDebug` pass)*.
+
 ## S7 — OxygenOS background killing and post-reboot behavior
 - **Hypothesis:** `LinkService` started with base foreground service type `connectedDevice` (plus `WIFI_MODE_FULL_LOW_LATENCY` and `PARTIAL_WAKE_LOCK`) stays alive across screen-off on OnePlus 11 / OxygenOS 16 once background activity is allowed, and `BootReceiver` can start `LinkService` on `BOOT_COMPLETED` because `connectedDevice` is exempt from Android 15/16 boot-start FGS blocks when `CHANGE_WIFI_MULTICAST_STATE` is declared.
 - **Setup:** OnePlus 11 (`CPH2447`), Android 16 (API 36), OxygenOS `CPH2447_16.0.5.1302(EX01)`, `compileSdk = 36.1`, `targetSdk = 36`, `minSdk = 29`.

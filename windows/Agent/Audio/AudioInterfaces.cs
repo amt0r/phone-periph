@@ -24,6 +24,23 @@ public interface IVirtualMicSink
 }
 
 /// <summary>
+/// Loopback audio capture source (WASAPI default render endpoint in Stage 5;
+/// Stage 6 adds a second implementation).
+/// Delivers exact 20 ms PCM16 LE frames at the requested sample rate and channel count.
+/// </summary>
+public interface ILoopbackSource
+{
+    string Id { get; }
+    string? CurrentDeviceName { get; }
+    bool IsCapturing { get; }
+
+    event Action<ReadOnlyMemory<byte>>? FrameAvailable;
+
+    Task StartAsync(int sampleRate, int channels, CancellationToken ct = default);
+    Task StopAsync(CancellationToken ct = default);
+}
+
+/// <summary>
 /// Audio codec seam (MVP uses PCM16 LE).
 /// </summary>
 public interface IAudioCodec

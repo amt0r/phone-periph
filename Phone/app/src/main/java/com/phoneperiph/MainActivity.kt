@@ -94,6 +94,8 @@ private fun MainScreen(viewModel: MainViewModel = viewModel()) {
             onStartMic = viewModel::startMic,
             onStopMic = viewModel::stopMic,
             onToggleMicSource = viewModel::toggleMicAudioSource,
+            onStartPcAudio = viewModel::startPcAudio,
+            onStopPcAudio = viewModel::stopPcAudio,
             onRefreshInterfaces = viewModel::refreshNetworkInterfaces,
             onOpenBatterySettings = {
                 val appInfoIntent = Intent(
@@ -130,6 +132,8 @@ private fun MainContent(
     onStartMic: () -> Unit,
     onStopMic: () -> Unit,
     onToggleMicSource: () -> Unit,
+    onStartPcAudio: () -> Unit,
+    onStopPcAudio: () -> Unit,
     onRefreshInterfaces: () -> Unit,
     onOpenBatterySettings: () -> Unit
 ) {
@@ -264,6 +268,24 @@ private fun MainContent(
                 onClick = onToggleMicSource
             ) {
                 Text(if (state.micAudioSource.name == "MIC") "Src: MIC" else "Src: VOICE_COMM")
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                onClick = onStartPcAudio,
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Start PC Audio")
+            }
+            OutlinedButton(
+                onClick = onStopPcAudio,
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Stop PC Audio")
             }
         }
 

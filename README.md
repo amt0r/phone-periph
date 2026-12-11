@@ -122,3 +122,22 @@ Verified directly on **OnePlus 11 (`CPH2447`, OxygenOS `CPH2447_16.0.5.1302(EX01
 3. **Verify Android 16 Mic Foreground Service Paths (Spike S1):**
    - **Path (a) — Visible Activity:** With `MainActivity` open, tap **Start Mic** and verify `FGS promote(microphone) SUCCEEDED path=activity_button` in the app log.
    - **Path (b) — Background + Screen Off:** Tap **Stop Mic**, press Home to background the app, turn the screen **off**, then expand the `PhonePeriph LinkService` notification and tap **Mic BG**. Unlock and check the app log for whether `FGS promote(microphone)` succeeded or threw `ForegroundServiceStartNotAllowedException` / `SecurityException`. If blocked, tap **Mic Tramp** to verify the `MicTrampolineActivity` fallback.
+
+---
+
+### Stage 5 — PC Audio -> Phone Speaker
+
+#### How to Run & Manual Test
+1. **Build & Install:**
+   - Rebuild and install the updated Android debug APK (`Phone\app\build\outputs\apk\debug\app-debug.apk`), and run `windows\Agent\bin\Debug\net8.0-windows\PhonePeriph.Agent.exe`.
+2. **Start PC Audio Streaming:**
+   - Connect PC Agent to Phone (`Connected` green tray icon).
+   - Click **Start PC Audio** in `LogForm` (or tray menu) — or tap **Start PC Audio** on the phone.
+   - Confirm 1 s stats logs appear on both sides:
+     - PC: `PcAudio(tx): fps=50 audio=... gap=... device='...' rms=... dBFS`
+     - Phone: `PcAudio jitter: depth=60ms (3f) rx=... played=... underruns=... drops=... drift=...ppm`
+3. **Verify Silence Cadence & YouTube Playback:**
+   - With nothing playing on PC, verify `gap=50` on PC and steady `depth=60ms` with `underruns=0` on Phone.
+   - Play a **YouTube** video on the PC (PC speakers can stay on) and verify clean audio plays on the phone speaker/headphones controlled by the phone's **Media volume** rocker.
+4. **Verify Default Device Change (`IMMNotificationClient`):**
+   - While PC Audio is streaming, change the Windows default playback device (or unplug/replug headphones) in **Windows Sound settings** and confirm the PC log records `Default render device changed` / `Active render device ... removed` and re-initializes loopback capture without stopping the stream.

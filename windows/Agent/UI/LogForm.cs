@@ -12,6 +12,7 @@ public sealed class LogForm : Form
     private readonly AgentConfigStore _configStore;
     private readonly IFeatureRegistry _featureRegistry;
     private readonly MicFeature _micFeature;
+    private readonly PcAudioFeature _pcAudioFeature;
     private readonly ILogger<LogForm> _logger;
 
     private readonly Label _statusLabel;
@@ -26,12 +27,14 @@ public sealed class LogForm : Form
         AgentConfigStore configStore,
         IFeatureRegistry featureRegistry,
         MicFeature micFeature,
+        PcAudioFeature pcAudioFeature,
         ILogger<LogForm> logger)
     {
         _logBuffer = logBuffer;
         _configStore = configStore;
         _featureRegistry = featureRegistry;
         _micFeature = micFeature;
+        _pcAudioFeature = pcAudioFeature;
         _logger = logger;
 
         Text = "PhonePeriph Agent — Log & State";
@@ -82,8 +85,14 @@ public sealed class LogForm : Form
         startMicButton.Click += async (_, _) => await _micFeature.RequestStartMicAsync();
         var stopMicButton = new Button { Text = "Stop Mic", AutoSize = true };
         stopMicButton.Click += async (_, _) => await _micFeature.RequestStopMicAsync();
+        var startPcAudioButton = new Button { Text = "Start PC Audio", AutoSize = true };
+        startPcAudioButton.Click += async (_, _) => await _pcAudioFeature.RequestStartPcAudioAsync();
+        var stopPcAudioButton = new Button { Text = "Stop PC Audio", AutoSize = true };
+        stopPcAudioButton.Click += async (_, _) => await _pcAudioFeature.RequestStopPcAudioAsync();
         controlsBar.Controls.Add(startMicButton);
         controlsBar.Controls.Add(stopMicButton);
+        controlsBar.Controls.Add(startPcAudioButton);
+        controlsBar.Controls.Add(stopPcAudioButton);
         stack.Controls.Add(controlsBar);
 
         if (!string.IsNullOrEmpty(_configStore.FirstRunSecret))

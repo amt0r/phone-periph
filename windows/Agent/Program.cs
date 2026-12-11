@@ -65,8 +65,11 @@ internal static class Program
         services.AddSingleton<ISession, LocalStubSession>();
         services.AddSingleton<IVirtualMicSink, VbCableSink>();
         services.AddSingleton<IVirtualMicSink, WavFileSink>();
+        services.AddSingleton<ILoopbackSource, WasapiLoopbackSource>();
         services.AddSingleton<MicFeature>();
         services.AddSingleton<IFeature>(sp => sp.GetRequiredService<MicFeature>());
+        services.AddSingleton<PcAudioFeature>();
+        services.AddSingleton<IFeature>(sp => sp.GetRequiredService<PcAudioFeature>());
         services.AddSingleton<IFeature, EchoFeature>();
         services.AddSingleton<IFeatureRegistry, FeatureRegistry>();
         services.AddSingleton<ConnectionManager>();
