@@ -94,7 +94,11 @@ Validation log for real-device and OS-level assumptions on **OnePlus 11 (Android
 
 ## Stage 5 — PC Audio -> Phone Speaker
 - **Status:** Implemented `ILoopbackSource` + `WasapiLoopbackSource` (`NAudio` `WasapiLoopbackCapture` + `IMMNotificationClient` device change/removal re-init + resampling to 48 kHz stereo PCM16) and `PcAudioFeature` (channel 2, 20 ms cadence with `FlagGapOrSilence` gap markers when silent) on Windows; `PcAudioJitterBuffer` (60 ms target, 250 ms max, 2 s sustained drift control, 1 s stats + drift ppm) and `PcAudioFeature` (`AudioTrack` `USAGE_MEDIA` / `CONTENT_TYPE_MUSIC` / `PERFORMANCE_MODE_LOW_LATENCY`, no audio focus) on Android.
-- **Result:** PENDING HUMAN REAL-DEVICE TEST *(host unit tests pass: Windows `Protocol.Tests` 14/14, `Agent.Tests` 17/17; Android `:protocol:test` + `:app:testDebugUnitTest` + `:app:assembleDebug` pass)*.
+- **Result:** PASS *(verified on real Windows 11 PC <-> OnePlus 11 / Android 16 over Wi-Fi)*:
+  - **Audio Playback & Volume:** YouTube playback on PC streams cleanly to the phone; works even when PC speaker volume is muted/zero (`0`), controlled independently by the phone's media volume.
+  - **Default Device Change (`IMMNotificationClient`):** Switching the default Windows playback device mid-stream re-initializes loopback capture seamlessly without dropping the stream.
+  - **PC Numbers (`Speakers (Realtek(R) Audio)`):** `fps=49–51`, `rms=-96.0 dBFS` when silent, `RTT(60s n=60): p50=20.06–20.85 ms`, `p95=64.99–89.63 ms`.
+  - **Phone Numbers (`PcAudioFeature`):** `depth=100–140 ms (5–7f)`, `rx=2081..2485`, `played=2075..2477`, `underruns=0`, `drops=1 (ovf=0, drift=1, rep=0)`, `drift=-807..-1928 ppm`, `RTT(60s n=60): p50=25.56 ms`, `p95=97.46 ms`.
 
 ## S7 — OxygenOS background killing and post-reboot behavior
 - **Hypothesis:** `LinkService` started with base foreground service type `connectedDevice` (plus `WIFI_MODE_FULL_LOW_LATENCY` and `PARTIAL_WAKE_LOCK`) stays alive across screen-off on OnePlus 11 / OxygenOS 16 once background activity is allowed, and `BootReceiver` can start `LinkService` on `BOOT_COMPLETED` because `connectedDevice` is exempt from Android 15/16 boot-start FGS blocks when `CHANGE_WIFI_MULTICAST_STATE` is declared.
