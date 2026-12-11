@@ -51,29 +51,33 @@ Validation log for real-device and OS-level assumptions on **OnePlus 11 (Android
 
 ## S3 — AudioPlaybackCapture audio-only, lock-screen behavior, which apps are captured
 - **Hypothesis:** On Android 16 (`compileSdk/targetSdk 36`), `MediaProjection` + `AudioPlaybackCaptureConfiguration` (`USAGE_MEDIA`, `USAGE_GAME`, `USAGE_UNKNOWN`, `excludeUid(myUid)`) works for audio-only 48 kHz stereo PCM16 capture **without** creating a `VirtualDisplay`.
-- **Setup:** OnePlus 11 (`CPH2447`, Android 16, `compileSdk/targetSdk 36`), `LinkService` promoted to `FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION` after `MediaProjectionManager.createScreenCaptureIntent()` consent.
+- **Setup:** OnePlus 11 (`CPH2447`, Android 16 / OxygenOS 16, `compileSdk/targetSdk 36`), `LinkService` promoted to `FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION` after `MediaProjectionManager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())` consent; Windows 11 PC (`OSVersion 10.0.26300.0`).
 - **Procedure:**
-  1. Grant `MediaProjection` consent via UI button (**Grant & Cast Phone Audio** / **Start Phone Audio**) or notification action (**Cast Audio**).
-  2. Play audio in Spotify/YouTube/Chrome on the phone; verify `PhoneAudio(tx): fps=50` and audio heard on PC speakers.
-  3. Lock the phone screen and observe whether `MediaProjection.Callback.onStop` fires and what reason is logged.
-- **Result:** PENDING *(implementation built & unit-tested; awaiting human real-device run on OnePlus 11)*
-- **Numbers:** *(to be recorded after real-device run)*
-- **Notes:** `MediaProjectionCaptureBackend` creates NO `VirtualDisplay` and no video; `MediaProjection.Callback.onStop` logs `lock_screen_or_system_stop(interactive=false)` or `user_or_system_stop(interactive=true)`.
-- **Fallback:** If Android 16 / OxygenOS 16 refuses `AudioPlaybackCaptureConfiguration` without a `VirtualDisplay`, create a minimal 1x1 `VirtualDisplay` onto an empty `SurfaceTexture`/`ImageReader` and discard frames.
+  1. Triggered Phone Audio start from Phone UI and remotely from PC (`StartFeature(phoneAudio)`), verifying the consent dialog defaults to entire-screen / all-audio sharing (`createConfigForDefaultDisplay()`).
+  2. Verified audio playback from phone apps streams cleanly to PC (`PhoneAudio(rx)` on `Galaxy Buds4 Pro` and `Speakers (Realtek(R) Audio)`).
+  3. Tested PC-initiated start both with `MainActivity` visible and with the app backgrounded.
+  4. Tested swiping the app card from Recents (unlocked) and switching Bluetooth headphones (`Galaxy Buds4 Pro`) between PC and Phone mid-stream.
+- **Result:** PASS *(verified on real OnePlus 11 / Android 16 <-> Windows 11: audio-only capture works WITHOUT a `VirtualDisplay`)*
+- **Numbers:**
+  - Continuous Phone -> PC stream (`48 kHz / 2 ch / PCM16`, channel 3): `rx=12049..20474` frames, active RMS `-5.4..-39.6 dBFS`, `depth=100–200 ms`.
+  - PC render endpoint hot-swap (`WasapiDefaultRenderSink` `IMMNotificationClient`): `Headphones (Galaxy Buds4 Pro)` `Unplugged` at `01:47:27.119` -> seamlessly re-opened on `Speakers (Realtek(R) Audio)` at `01:47:27.891` (`~770 ms`), and back to `Headphones (Galaxy Buds4 Pro)` at `01:47:40.747` -> `01:47:41.088` (`~340 ms`) without dropping Phone Audio.
+- **Notes:**
+  - **No `VirtualDisplay` required:** Android 16 / OxygenOS 16 allows `AudioPlaybackCaptureConfiguration` audio-only capture with `MediaProjection` and mandatory `MediaProjection.Callback` without creating any `VirtualDisplay`.
+  - **Entire-screen default:** `MediaProjectionConfig.createConfigForDefaultDisplay()` (API 34+) makes the system dialog default directly to entire-screen / all-audio sharing instead of single-app capture.
+  - **Background Activity Launch (BAL) limit:** PC-initiated `StartFeature(phoneAudio)` automatically pops the consent dialog only when `MainActivity` is visible on screen; when minimized/backgrounded, Android blocks background activity launch and the user triggers consent via the **Cast Audio** notification action.
+  - **Recents swipe (OxygenOS 16):** Swiping an unlocked PhonePeriph card from Recents kills the process (`Bye: service_stopped`); `LinkService` auto-restarts via `START_STICKY` (notification flickers), but Android invalidates the `MediaProjection` token. Locking the app card in Recents prevents this.
+- **Fallback:** If any future Android/OEM build refuses `AudioPlaybackCaptureConfiguration` without a `VirtualDisplay`, create a minimal 1x1 `VirtualDisplay` onto an empty `SurfaceTexture`/`ImageReader` and discard frames.
 
 ## S4 — Process loopback with exclusion on this Windows build
 - **Hypothesis:** `ActivateAudioInterfaceAsync` with `VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK` (`"VAD\\Process_Loopback"`), `AUDIOCLIENT_ACTIVATION_PARAMS` (`AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK`), and `PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE` targeting our own PID works on this Windows 11 build and initializes `IAudioClient` at `48000 Hz / 2 ch / PCM16` directly via `AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY`.
-- **Setup:** Windows 11 Pro `26H2` (`OSVersion 10.0.26300.0`, `CurrentBuild 26300`, `UBR 10248`), .NET 8 (`PhonePeriph.Agent.Tests`).
+- **Setup:** Windows 11 Pro `26H2` (`OSVersion 10.0.26300.0`, `CurrentBuild 26300`, `UBR 10248`), .NET 8 (`PhonePeriph.Agent.exe` + `PhonePeriph.Agent.Tests`) paired with OnePlus 11 (`CPH2447`).
 - **Procedure:**
   1. Ran `ProcessLoopbackSpikeTests.Spike_S4_ProcessExcludingLoopback_ActivatesAndCapturesOnThisWindowsBuild` in `windows\Agent.Tests\ProcessLoopbackSpikeTests.cs`.
-  2. Verified `ActivateAudioInterfaceAsync` (`VAD\Process_Loopback`), `GetActivateResult`, `IAudioClient.Initialize(48kHz/2ch/PCM16)` (without calling `GetMixFormat` which returns `E_NOTIMPL` on virtual process loopback), and `IAudioCaptureClient` packet capture for ~150 ms.
-- **Result:** PASS *(verified on Windows 11 Build 26300)*
+  2. Ran both audio directions simultaneously (`PcAudioFeature` channel 2 + `PhoneAudioFeature` channel 3) on real hardware and played audio on both phone and PC while switching `Galaxy Buds4 Pro` between PC and phone.
+- **Result:** PASS *(verified via both unit spike and real bidirectional OnePlus 11 <-> Windows 11 test: zero echo, zero duplication on either device)*
 - **Numbers:**
-  - `Windows OSVersion: 10.0.26300.0`
-  - `ActivateAudioInterfaceAsync hr=0x00000000`
-  - `GetActivateResult hr=0x00000000`
-  - `IAudioClient.Initialize(48kHz/2ch/PCM16) hr=0x00000000`
-  - `Captured totalFrames=7680 in ~150ms` (`7680 / 48000 = 160 ms` of 48 kHz stereo PCM16).
+  - Unit spike: `Windows OSVersion: 10.0.26300.0`, `ActivateAudioInterfaceAsync hr=0x00000000`, `GetActivateResult hr=0x00000000`, `IAudioClient.Initialize(48kHz/2ch/PCM16) hr=0x00000000`, `Captured totalFrames=7680 in ~150ms`.
+  - Bidirectional real-device run: `PcAudio(tx): fps=50 audio=50 gap=0 q=1 device='ProcessExcludingLoopback(excludePid=15528)'` simultaneously with `PhoneAudio(rx): device='Headphones (Galaxy Buds4 Pro)'` (`rx=20474` frames) — sound played on phone heard once on PC, zero echo/feedback loop.
 - **Notes:**
   - Exact device path constant in `audioclientactivationparams.h` is `"VAD\\Process_Loopback"` (passing `"VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK"` literally fails with `0x80070002` `ERROR_FILE_NOT_FOUND`).
   - `IActivateAudioInterfaceAsyncOperation` IID is `{72A22D78-CDE4-431d-B8CC-843A71199B6D}`, and the completion handler must implement `IAgileObject` (`{94ea2b94-e9cc-49e0-c0ff-ee64ca8f5b90}`).

@@ -37,12 +37,13 @@ Target devices: **OnePlus 11 (Android 16, compileSdk/targetSdk 36)** and **Windo
 
 - **Stage 0 — Scaffolding** *(done)*: Repo structure, docs stubs (`DECISIONS.md`, `PROTOCOL.md`, `SPIKES.md`), `.gitignore`, `README.md`, and git initialization.
 - **Stage 1 — Protocol Only** *(done)*: `docs/PROTOCOL.md` single source of truth, `protocol-vectors/` golden vectors, pure JVM `android/protocol` (`:protocol`), and `.NET 8` `windows/Protocol` (`PhonePeriph.Protocol`). No sockets, no UI.
-- **Stage 2A — Android Skeleton** *(current)*: `:app` in `Phone/` (`com.phoneperiph`) with Gradle version catalog (`compileSdk/targetSdk 36`, `minSdk 29`), Hilt + KSP, Room (`PairedDevice`, `AppSettingsEntity`, `SessionLog`), `LogBuffer` (2000-line `StateFlow` ring buffer), extension seams (`Transport`, `EndpointResolver`, `Feature`, `FeatureRegistry`, `AudioCaptureBackend`, `AudioCodec`, `SettingsStore`) + dummy `echo` feature, `LinkService` (`connectedDevice` base FGS type), `BootReceiver`, and plain Compose UI. No networking yet.
+- **Stage 2A — Android Skeleton** *(done)*: `:app` in `Phone/` (`com.phoneperiph`) with Gradle version catalog (`compileSdk/targetSdk 36`, `minSdk 29`), Hilt + KSP, Room (`PairedDevice`, `AppSettingsEntity`, `SessionLog`), `LogBuffer` (2000-line `StateFlow` ring buffer), extension seams (`Transport`, `EndpointResolver`, `Feature`, `FeatureRegistry`, `AudioCaptureBackend`, `AudioCodec`, `SettingsStore`) + dummy `echo` feature, `LinkService` (`connectedDevice` base FGS type), `BootReceiver`, and plain Compose UI.
 - **Stage 2B — Windows Skeleton** *(done)*: Tray app, `config.json`, rolling logs, mirrored interfaces.
-- **Stage 3 — The Link (No Audio)** *(current)*: Android `LinkService` TCP listener (`0.0.0.0:47800`), `ProtocolSession` (priority queue, mutual auth, 1 s Ping/Pong, 60 s RTT stats, `SessionLog` in Room), local IPv4 interface list on phone UI, Windows `TcpTransport` + `ConnectionManager` (`Idle -> Connecting -> Authenticating -> Connected -> Reconnecting`), and state-colored tray icon.
-- **Stage 4 — Phone Mic -> PC Virtual Mic**: Mic capture on Android 16 (S1) and VB-Cable sink on Windows (S2).
-- **Stage 5 — Air Mouse & Keyboard (HID)**: Gyroscope air mouse and keyboard input from phone to PC.
-- **Stage 6 — Hardening & Diagnostics**: End-to-end latency/drift measurement, ring-buffer/rolling-file logging, and OxygenOS resilience verification.
+- **Stage 3 — The Link (No Audio)** *(done)*: Android `LinkService` TCP listener (`0.0.0.0:47800`), `ProtocolSession` (priority queue, mutual auth, 1 s Ping/Pong, 60 s RTT stats, `SessionLog` in Room), local IPv4 interface list on phone UI, Windows `TcpTransport` + `ConnectionManager` (`Idle -> Connecting -> Authenticating -> Connected -> Reconnecting`), and state-colored tray icon.
+- **Stage 4 — Phone Mic -> PC Virtual Mic** *(done)*: Mic capture on Android 16 (`S1`) and VB-Cable/WAV sink on Windows (`S2`).
+- **Stage 5 — PC Audio -> Phone Speaker** *(done)*: Windows `WasapiLoopbackSource` (`IMMNotificationClient` device switching) + Android `AudioTrack` low-latency playback with jitter/drift control.
+- **Stage 6 — Phone Audio -> PC + Loop Prevention** *(done)*: Android audio-only `MediaProjectionCaptureBackend` (`S3`, no `VirtualDisplay`), Windows `PhoneAudioFeature` (`WasapiDefaultRenderSink` with `IMMNotificationClient`), and `ProcessExcludingLoopback` (`S4`, automatic loop prevention when both audio directions run).
+- **Stage 7+ — Air Mouse, Keyboard & Auto-Discovery** *(planned)*: Gyroscope air mouse, keyboard input, and LAN/USB zero-config discovery.
 
 ## How to Run and Manual Test
 
@@ -151,9 +152,8 @@ Verified directly on **OnePlus 11 (`CPH2447`, OxygenOS `CPH2447_16.0.5.1302(EX01
    - Rebuild and install `Phone\app\build\outputs\apk\debug\app-debug.apk` on OnePlus 11, and run `windows\Agent\bin\Debug\net8.0-windows\PhonePeriph.Agent.exe`.
 2. **Start Phone Audio -> PC:**
    - Connect PC Agent to Phone (`Connected` green tray icon).
-   - Click **Start Phone Audio** in `LogForm` (or tray menu). Confirm Phone `PhoneAudioFeature` transitions to `NeedsUserAction(MEDIA_PROJECTION_CONSENT)`.
-   - On the phone, tap **Grant & Cast Phone Audio** (or tap **Cast Audio** on the `PhonePeriph LinkService` notification) and accept the Android system capture consent dialog.
-   - Play music/video on the phone (e.g., YouTube or Spotify). Confirm `PhoneAudio(tx): fps=50` on Phone, `PhoneAudio(rx): depth=60ms ...` on PC, and that the phone's audio is heard cleanly on the PC speakers mixed with other Windows audio.
+   - Click **Start Phone Audio** in `LogForm` (or tray menu). If `MainActivity` is visible on the phone, the Android consent dialog opens automatically (defaulting to entire-screen / all-audio sharing via `MediaProjectionConfig.createConfigForDefaultDisplay()`). If the phone app is minimized/backgrounded, Android BAL restrictions require tapping **Cast Audio** in the `PhonePeriph LinkService` notification (or **Grant & Cast Phone Audio** in the app).
+   - Play music/video on the phone (e.g., YouTube or Spotify). Confirm `PhoneAudio(tx): fps=50` on Phone, `PhoneAudio(rx): depth=...ms ...` on PC, and that the phone's audio is heard cleanly on the PC speakers/headphones mixed with other Windows audio (including across Bluetooth headphone reconnects).
 3. **Verify Loop Prevention (Both Audio Directions On):**
    - With **Phone Audio** still active, click **Start PC Audio** in `LogForm`.
    - Confirm the PC log records `ProcessExcludingLoopback` (`excludePid=...`) is active for `PcAudioFeature`.

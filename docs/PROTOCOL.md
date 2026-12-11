@@ -191,8 +191,8 @@ Reports lifecycle state changes of a feature back to the peer.
 }
 ```
 - `feature` (string, required): Feature identifier.
-- `state` (string, required): Lifecycle state (e.g., `"starting"`, `"running"`, `"stopped"`, `"error"`).
-- `detail` (string or null, optional): Optional human-readable status or error detail.
+- `state` (string, required): Lifecycle state (e.g., `"starting"`, `"running"`, `"stopped"`, `"needs_user_action"`, `"error"`).
+- `detail` (string or null, optional): Optional human-readable status, required action code (e.g., `"MEDIA_PROJECTION_CONSENT"` when `state == "needs_user_action"` on `"phoneAudio"`), or error detail.
 
 #### 10. `Settings`
 Synchronizes shared configuration state between peers.
