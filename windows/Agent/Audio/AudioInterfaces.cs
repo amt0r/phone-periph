@@ -41,6 +41,17 @@ public interface ILoopbackSource
 }
 
 /// <summary>
+/// Shared-mode render sink on the default Windows playback device (used by PhoneAudioFeature).
+/// </summary>
+public interface IPhoneAudioRenderSink
+{
+    string? CurrentDeviceName { get; }
+    Task OpenAsync(int sampleRate, int channels, CancellationToken ct = default);
+    Task WriteAsync(ReadOnlyMemory<byte> pcm16, CancellationToken ct = default);
+    Task CloseAsync(CancellationToken ct = default);
+}
+
+/// <summary>
 /// Audio codec seam (MVP uses PCM16 LE).
 /// </summary>
 public interface IAudioCodec

@@ -2,6 +2,7 @@ package com.phoneperiph
 
 import android.Manifest
 import android.content.Intent
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -31,6 +32,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -39,6 +42,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.phoneperiph.feature.FeatureState
+import com.phoneperiph.feature.PhoneAudioFeature
+import com.phoneperiph.service.LinkService
 import com.phoneperiph.session.RttStats
 import com.phoneperiph.session.SessionState
 import com.phoneperiph.ui.MainUiState
@@ -49,19 +54,42 @@ import java.util.Locale
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
+    private var pendingMediaProjectionPrompt by mutableStateOf(false)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handleProjectionPromptIntent(intent)
         enableEdgeToEdge()
         setContent {
             PhonePeriphTheme {
-                MainScreen()
+                MainScreen(
+                    pendingProjectionPrompt = pendingMediaProjectionPrompt,
+                    onConsumeProjectionPrompt = { pendingMediaProjectionPrompt = false }
+                )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleProjectionPromptIntent(intent)
+    }
+
+    private fun handleProjectionPromptIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(LinkService.EXTRA_REQUEST_MEDIA_PROJECTION, false) == true) {
+            pendingMediaProjectionPrompt = true
+            intent.removeExtra(LinkService.EXTRA_REQUEST_MEDIA_PROJECTION)
         }
     }
 }
 
 @Composable
-private fun MainScreen(viewModel: MainViewModel = viewModel()) {
+private fun MainScreen(
+    pendingProjectionPrompt: Boolean,
+    onConsumeProjectionPrompt: () -> Unit,
+    viewModel: MainViewModel = viewModel()
+) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
@@ -69,6 +97,27 @@ private fun MainScreen(viewModel: MainViewModel = viewModel()) {
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
         viewModel.onPermissionsResult(results)
+    }
+
+    val mediaProjectionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        viewModel.onMediaProjectionConsentResult(result.resultCode, result.data)
+    }
+
+    val launchMediaProjectionConsent: (String) -> Unit = { trigger ->
+        viewModel.onMediaProjectionConsentRequested(trigger)
+        val mgr = context.getSystemService(MediaProjectionManager::class.java)
+        if (mgr != null) {
+            mediaProjectionLauncher.launch(mgr.createScreenCaptureIntent())
+        }
+    }
+
+    LaunchedEffect(pendingProjectionPrompt) {
+        if (pendingProjectionPrompt) {
+            onConsumeProjectionPrompt()
+            launchMediaProjectionConsent("notification_action")
+        }
     }
 
     Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
@@ -96,6 +145,8 @@ private fun MainScreen(viewModel: MainViewModel = viewModel()) {
             onToggleMicSource = viewModel::toggleMicAudioSource,
             onStartPcAudio = viewModel::startPcAudio,
             onStopPcAudio = viewModel::stopPcAudio,
+            onStartPhoneAudio = { launchMediaProjectionConsent("activity_button") },
+            onStopPhoneAudio = viewModel::stopPhoneAudio,
             onRefreshInterfaces = viewModel::refreshNetworkInterfaces,
             onOpenBatterySettings = {
                 val appInfoIntent = Intent(
@@ -134,6 +185,8 @@ private fun MainContent(
     onToggleMicSource: () -> Unit,
     onStartPcAudio: () -> Unit,
     onStopPcAudio: () -> Unit,
+    onStartPhoneAudio: () -> Unit,
+    onStopPhoneAudio: () -> Unit,
     onRefreshInterfaces: () -> Unit,
     onOpenBatterySettings: () -> Unit
 ) {
@@ -286,6 +339,25 @@ private fun MainContent(
                 modifier = Modifier.weight(1f)
             ) {
                 Text("Stop PC Audio")
+            }
+        }
+
+        val phoneAudioNeedsConsent = state.featureStates[PhoneAudioFeature.ID] is FeatureState.NeedsUserAction
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                onClick = onStartPhoneAudio,
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(if (phoneAudioNeedsConsent) "Grant & Cast Phone Audio" else "Start Phone Audio")
+            }
+            OutlinedButton(
+                onClick = onStopPhoneAudio,
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Stop Phone Audio")
             }
         }
 

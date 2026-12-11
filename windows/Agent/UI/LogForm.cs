@@ -13,6 +13,7 @@ public sealed class LogForm : Form
     private readonly IFeatureRegistry _featureRegistry;
     private readonly MicFeature _micFeature;
     private readonly PcAudioFeature _pcAudioFeature;
+    private readonly PhoneAudioFeature _phoneAudioFeature;
     private readonly ILogger<LogForm> _logger;
 
     private readonly Label _statusLabel;
@@ -28,6 +29,7 @@ public sealed class LogForm : Form
         IFeatureRegistry featureRegistry,
         MicFeature micFeature,
         PcAudioFeature pcAudioFeature,
+        PhoneAudioFeature phoneAudioFeature,
         ILogger<LogForm> logger)
     {
         _logBuffer = logBuffer;
@@ -35,6 +37,7 @@ public sealed class LogForm : Form
         _featureRegistry = featureRegistry;
         _micFeature = micFeature;
         _pcAudioFeature = pcAudioFeature;
+        _phoneAudioFeature = phoneAudioFeature;
         _logger = logger;
 
         Text = "PhonePeriph Agent — Log & State";
@@ -89,10 +92,16 @@ public sealed class LogForm : Form
         startPcAudioButton.Click += async (_, _) => await _pcAudioFeature.RequestStartPcAudioAsync();
         var stopPcAudioButton = new Button { Text = "Stop PC Audio", AutoSize = true };
         stopPcAudioButton.Click += async (_, _) => await _pcAudioFeature.RequestStopPcAudioAsync();
+        var startPhoneAudioButton = new Button { Text = "Start Phone Audio", AutoSize = true };
+        startPhoneAudioButton.Click += async (_, _) => await _phoneAudioFeature.RequestStartPhoneAudioAsync();
+        var stopPhoneAudioButton = new Button { Text = "Stop Phone Audio", AutoSize = true };
+        stopPhoneAudioButton.Click += async (_, _) => await _phoneAudioFeature.RequestStopPhoneAudioAsync();
         controlsBar.Controls.Add(startMicButton);
         controlsBar.Controls.Add(stopMicButton);
         controlsBar.Controls.Add(startPcAudioButton);
         controlsBar.Controls.Add(stopPcAudioButton);
+        controlsBar.Controls.Add(startPhoneAudioButton);
+        controlsBar.Controls.Add(stopPhoneAudioButton);
         stack.Controls.Add(controlsBar);
 
         if (!string.IsNullOrEmpty(_configStore.FirstRunSecret))

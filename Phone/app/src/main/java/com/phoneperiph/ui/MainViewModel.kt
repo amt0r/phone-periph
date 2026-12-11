@@ -9,11 +9,14 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.phoneperiph.data.LinkConfigRepository
 import com.phoneperiph.data.LogBuffer
+import android.app.Activity
+import android.content.Intent
 import com.phoneperiph.feature.FeatureRegistry
 import com.phoneperiph.feature.FeatureState
 import com.phoneperiph.feature.MicAudioSource
 import com.phoneperiph.feature.MicFeature
 import com.phoneperiph.feature.PcAudioFeature
+import com.phoneperiph.feature.PhoneAudioFeature
 import com.phoneperiph.service.LinkService
 import com.phoneperiph.service.LinkServiceStatus
 import com.phoneperiph.service.LinkServiceStatusHolder
@@ -55,7 +58,8 @@ class MainViewModel @Inject constructor(
     private val serviceStatusHolder: LinkServiceStatusHolder,
     private val featureRegistry: FeatureRegistry,
     private val micFeature: MicFeature,
-    private val pcAudioFeature: PcAudioFeature
+    private val pcAudioFeature: PcAudioFeature,
+    private val phoneAudioFeature: PhoneAudioFeature
 ) : ViewModel() {
 
     private val hostInput = MutableStateFlow("")
@@ -203,6 +207,38 @@ class MainViewModel @Inject constructor(
         logBuffer.i(TAG, "User tapped Stop PC Audio")
         viewModelScope.launch {
             pcAudioFeature.stopLocal(trigger = "activity_button")
+        }
+    }
+
+    fun onMediaProjectionConsentRequested(trigger: String) {
+        logBuffer.i(TAG, "Launching MediaProjection consent dialog (trigger=$trigger)")
+    }
+
+    fun onMediaProjectionConsentResult(resultCode: Int, data: Intent?) {
+        if (resultCode == Activity.RESULT_OK && data != null) {
+            logBuffer.i(TAG, "MediaProjection consent GRANTED; starting LinkService with mediaProjection FGS")
+            try {
+                ContextCompat.startForegroundService(
+                    appContext,
+                    LinkService.createMediaProjectionConsentIntent(
+                        context = appContext,
+                        resultCode = resultCode,
+                        data = data,
+                        reason = "consent_dialog"
+                    )
+                )
+            } catch (t: Throwable) {
+                logBuffer.e(TAG, "Failed delivering MediaProjection consent to LinkService", t)
+            }
+        } else {
+            logBuffer.w(TAG, "MediaProjection consent DENIED or cancelled (resultCode=$resultCode)")
+        }
+    }
+
+    fun stopPhoneAudio() {
+        logBuffer.i(TAG, "User tapped Stop Phone Audio")
+        viewModelScope.launch {
+            phoneAudioFeature.stopLocal(trigger = "activity_button")
         }
     }
 

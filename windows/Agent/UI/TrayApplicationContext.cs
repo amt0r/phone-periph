@@ -21,6 +21,7 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly ConnectionManager _connectionManager;
     private readonly MicFeature _micFeature;
     private readonly PcAudioFeature _pcAudioFeature;
+    private readonly PhoneAudioFeature _phoneAudioFeature;
     private readonly LogForm _logForm;
     private readonly ILogger<TrayApplicationContext> _logger;
     private readonly SynchronizationContext? _uiSyncContext;
@@ -37,6 +38,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         ConnectionManager connectionManager,
         MicFeature micFeature,
         PcAudioFeature pcAudioFeature,
+        PhoneAudioFeature phoneAudioFeature,
         LogForm logForm,
         ILogger<TrayApplicationContext> logger)
     {
@@ -46,6 +48,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _connectionManager = connectionManager;
         _micFeature = micFeature;
         _pcAudioFeature = pcAudioFeature;
+        _phoneAudioFeature = phoneAudioFeature;
         _logForm = logForm;
         _logger = logger;
         _uiSyncContext = SynchronizationContext.Current;
@@ -64,6 +67,8 @@ public sealed class TrayApplicationContext : ApplicationContext
         var stopMicItem = new ToolStripMenuItem("Stop Mic", null, async (_, _) => await _micFeature.RequestStopMicAsync());
         var startPcAudioItem = new ToolStripMenuItem("Start PC Audio", null, async (_, _) => await _pcAudioFeature.RequestStartPcAudioAsync());
         var stopPcAudioItem = new ToolStripMenuItem("Stop PC Audio", null, async (_, _) => await _pcAudioFeature.RequestStopPcAudioAsync());
+        var startPhoneAudioItem = new ToolStripMenuItem("Start Phone Audio", null, async (_, _) => await _phoneAudioFeature.RequestStartPhoneAudioAsync());
+        var stopPhoneAudioItem = new ToolStripMenuItem("Stop Phone Audio", null, async (_, _) => await _phoneAudioFeature.RequestStopPhoneAudioAsync());
         var openConfigItem = new ToolStripMenuItem("Open config folder", null, (_, _) => OpenConfigFolder());
         _autostartItem = new ToolStripMenuItem("Autostart", null, (_, _) => ToggleAutostart())
         {
@@ -81,6 +86,9 @@ public sealed class TrayApplicationContext : ApplicationContext
             new ToolStripSeparator(),
             startPcAudioItem,
             stopPcAudioItem,
+            new ToolStripSeparator(),
+            startPhoneAudioItem,
+            stopPhoneAudioItem,
             new ToolStripSeparator(),
             openConfigItem,
             _autostartItem,

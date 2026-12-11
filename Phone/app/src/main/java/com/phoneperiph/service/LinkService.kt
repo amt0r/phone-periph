@@ -1,5 +1,6 @@
 package com.phoneperiph.service
 
+import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -25,6 +26,7 @@ import com.phoneperiph.data.LogBuffer
 import com.phoneperiph.feature.FeatureRegistry
 import com.phoneperiph.feature.FeatureState
 import com.phoneperiph.feature.MicFeature
+import com.phoneperiph.feature.PhoneAudioFeature
 import com.phoneperiph.protocol.AuthHelper
 import com.phoneperiph.protocol.ProtocolException
 import com.phoneperiph.session.AuthRateLimiter
@@ -59,14 +61,16 @@ import javax.inject.Inject
  * only required when those specific features are activated.
  */
 @AndroidEntryPoint
-class LinkService : Service(), MicForegroundController.Host {
+class LinkService : Service(), MicForegroundController.Host, MediaProjectionForegroundController.Host {
 
     @Inject lateinit var logBuffer: LogBuffer
     @Inject lateinit var featureRegistry: FeatureRegistry
     @Inject lateinit var repository: LinkConfigRepository
     @Inject lateinit var statusHolder: LinkServiceStatusHolder
     @Inject lateinit var micForegroundController: MicForegroundController
+    @Inject lateinit var mediaProjectionForegroundController: MediaProjectionForegroundController
     @Inject lateinit var micFeature: MicFeature
+    @Inject lateinit var phoneAudioFeature: PhoneAudioFeature
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var heartbeatJob: Job? = null
@@ -75,6 +79,7 @@ class LinkService : Service(), MicForegroundController.Host {
     private var started = false
     private var startedAtMs = 0L
     @Volatile private var microphoneFgsActive = false
+    @Volatile private var mediaProjectionFgsActive = false
 
     private val sessionMutex = Mutex()
     private var activeSession: ProtocolSession? = null
@@ -101,6 +106,7 @@ class LinkService : Service(), MicForegroundController.Host {
         ensureNotificationChannel()
         registerScreenReceiver()
         micForegroundController.attach(this)
+        mediaProjectionForegroundController.attach(this)
         logBuffer.i(TAG, "LinkService created (SDK=${Build.VERSION.SDK_INT})")
     }
 
@@ -144,6 +150,27 @@ class LinkService : Service(), MicForegroundController.Host {
                     micFeature.stopLocal(trigger = reason)
                 }
             }
+            ACTION_MEDIA_PROJECTION_CONSENT -> {
+                val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
+                @Suppress("DEPRECATION")
+                val data = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
+                } else {
+                    intent.getParcelableExtra(EXTRA_RESULT_DATA)
+                }
+                logBuffer.i(TAG, "Received ACTION_MEDIA_PROJECTION_CONSENT resultCode=$resultCode hasData=${data != null}")
+                if (resultCode == Activity.RESULT_OK && data != null) {
+                    serviceScope.launch {
+                        phoneAudioFeature.onMediaProjectionConsentResult(resultCode, data, reason)
+                    }
+                }
+            }
+            ACTION_STOP_PHONE_AUDIO -> {
+                logBuffer.i(TAG, "Received ACTION_STOP_PHONE_AUDIO reason=$reason")
+                serviceScope.launch {
+                    phoneAudioFeature.stopLocal(trigger = reason)
+                }
+            }
         }
 
         return START_STICKY
@@ -154,7 +181,9 @@ class LinkService : Service(), MicForegroundController.Host {
     override fun onDestroy() {
         logBuffer.i(TAG, "LinkService destroying")
         micForegroundController.detach(this)
+        mediaProjectionForegroundController.detach(this)
         microphoneFgsActive = false
+        mediaProjectionFgsActive = false
         heartbeatJob?.cancel()
         listenerJob?.cancel()
         activeSessionMonitorJob?.cancel()
@@ -207,14 +236,26 @@ class LinkService : Service(), MicForegroundController.Host {
         super.onDestroy()
     }
 
-    private fun enterForegroundBaseType(reason: String): Boolean {
-        val fgsType = if (microphoneFgsActive) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-        } else {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+    private fun currentFgsType(): Int {
+        var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+        if (microphoneFgsActive) {
+            type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
         }
-        val label = if (microphoneFgsActive) "connectedDevice|microphone" else "connectedDevice"
+        if (mediaProjectionFgsActive) {
+            type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+        }
+        return type
+    }
+
+    private fun currentFgsLabel(): String = buildList {
+        add("connectedDevice")
+        if (microphoneFgsActive) add("microphone")
+        if (mediaProjectionFgsActive) add("mediaProjection")
+    }.joinToString("|")
+
+    private fun enterForegroundBaseType(reason: String): Boolean {
+        val fgsType = currentFgsType()
+        val label = currentFgsLabel()
         val notification = buildNotification("Running ($reason) • FGS: $label")
         return try {
             ServiceCompat.startForeground(
@@ -233,9 +274,10 @@ class LinkService : Service(), MicForegroundController.Host {
 
     override fun promoteToMicrophone(reason: String): Result<Unit> {
         val interactive = isScreenInteractive()
-        val fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-        val notification = buildNotification("Mic active ($reason) • FGS: connectedDevice|microphone")
+        microphoneFgsActive = true
+        val fgsType = currentFgsType()
+        val label = currentFgsLabel()
+        val notification = buildNotification("Mic active ($reason) • FGS: $label")
         return try {
             ServiceCompat.startForeground(
                 this,
@@ -243,14 +285,14 @@ class LinkService : Service(), MicForegroundController.Host {
                 notification,
                 fgsType
             )
-            microphoneFgsActive = true
-            statusHolder.update { it.copy(fgsType = "connectedDevice|microphone") }
+            statusHolder.update { it.copy(fgsType = label) }
             logBuffer.i(
                 TAG,
-                "FGS promote(microphone) SUCCEEDED path=$reason interactive=$interactive"
+                "FGS promote(microphone) SUCCEEDED path=$reason type=$label interactive=$interactive"
             )
             Result.success(Unit)
         } catch (t: Throwable) {
+            microphoneFgsActive = false
             logBuffer.e(
                 TAG,
                 "FGS promote(microphone) FAILED path=$reason interactive=$interactive: ${t::class.java.name}: ${t.message}",
@@ -266,18 +308,70 @@ class LinkService : Service(), MicForegroundController.Host {
     override fun demoteFromMicrophone(reason: String) {
         if (!microphoneFgsActive) return
         microphoneFgsActive = false
-        val notification = buildNotification("Running ($reason) • FGS: connectedDevice")
+        val fgsType = currentFgsType()
+        val label = currentFgsLabel()
+        val notification = buildNotification("Running ($reason) • FGS: $label")
         runCatching {
             ServiceCompat.startForeground(
                 this,
                 NOTIFICATION_ID,
                 notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                fgsType
             )
-            statusHolder.update { it.copy(fgsType = "connectedDevice") }
-            logBuffer.i(TAG, "FGS demote(connectedDevice) succeeded reason=$reason")
+            statusHolder.update { it.copy(fgsType = label) }
+            logBuffer.i(TAG, "FGS demote(microphone -> $label) succeeded reason=$reason")
         }.onFailure { t ->
-            logBuffer.w(TAG, "FGS demote(connectedDevice) failed reason=$reason: ${t.message}")
+            logBuffer.w(TAG, "FGS demote(microphone -> $label) failed reason=$reason: ${t.message}")
+        }
+    }
+
+    override fun promoteToMediaProjection(reason: String): Result<Unit> {
+        val interactive = isScreenInteractive()
+        mediaProjectionFgsActive = true
+        val fgsType = currentFgsType()
+        val label = currentFgsLabel()
+        val notification = buildNotification("Phone Audio active ($reason) • FGS: $label")
+        return try {
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                notification,
+                fgsType
+            )
+            statusHolder.update { it.copy(fgsType = label) }
+            logBuffer.i(
+                TAG,
+                "FGS promote(mediaProjection) SUCCEEDED path=$reason type=$label interactive=$interactive"
+            )
+            Result.success(Unit)
+        } catch (t: Throwable) {
+            mediaProjectionFgsActive = false
+            logBuffer.e(
+                TAG,
+                "FGS promote(mediaProjection) FAILED path=$reason interactive=$interactive: ${t::class.java.name}: ${t.message}",
+                t
+            )
+            Result.failure(t)
+        }
+    }
+
+    override fun demoteFromMediaProjection(reason: String) {
+        if (!mediaProjectionFgsActive) return
+        mediaProjectionFgsActive = false
+        val fgsType = currentFgsType()
+        val label = currentFgsLabel()
+        val notification = buildNotification("Running ($reason) • FGS: $label")
+        runCatching {
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                notification,
+                fgsType
+            )
+            statusHolder.update { it.copy(fgsType = label) }
+            logBuffer.i(TAG, "FGS demote(mediaProjection -> $label) succeeded reason=$reason")
+        }.onFailure { t ->
+            logBuffer.w(TAG, "FGS demote(mediaProjection -> $label) failed reason=$reason: ${t.message}")
         }
     }
 
@@ -698,6 +792,23 @@ class LinkService : Service(), MicForegroundController.Host {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
+        val phoneAudioConsentIntent = PendingIntent.getActivity(
+            this,
+            5,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(EXTRA_REQUEST_MEDIA_PROJECTION, true)
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        val stopPhoneAudioIntent = PendingIntent.getService(
+            this,
+            6,
+            createStopPhoneAudioIntent(this, reason = "notification_stop"),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("PhonePeriph LinkService")
@@ -712,6 +823,12 @@ class LinkService : Service(), MicForegroundController.Host {
         } else {
             builder.addAction(0, "Mic BG", micBgIntent)
             builder.addAction(0, "Mic Tramp", micTrampIntent)
+        }
+
+        if (mediaProjectionFgsActive) {
+            builder.addAction(0, "Stop Cast", stopPhoneAudioIntent)
+        } else {
+            builder.addAction(0, "Cast Audio", phoneAudioConsentIntent)
         }
 
         return builder.build()
@@ -751,7 +868,12 @@ class LinkService : Service(), MicForegroundController.Host {
         const val ACTION_STOP = "com.phoneperiph.action.STOP_LINK_SERVICE"
         const val ACTION_START_MIC = "com.phoneperiph.action.START_MIC"
         const val ACTION_STOP_MIC = "com.phoneperiph.action.STOP_MIC"
+        const val ACTION_MEDIA_PROJECTION_CONSENT = "com.phoneperiph.action.MEDIA_PROJECTION_CONSENT"
+        const val ACTION_STOP_PHONE_AUDIO = "com.phoneperiph.action.STOP_PHONE_AUDIO"
         const val EXTRA_START_REASON = "start_reason"
+        const val EXTRA_RESULT_CODE = "result_code"
+        const val EXTRA_RESULT_DATA = "result_data"
+        const val EXTRA_REQUEST_MEDIA_PROJECTION = "request_media_projection"
 
         fun createStartIntent(context: Context, reason: String = "manual"): Intent {
             return Intent(context, LinkService::class.java).apply {
@@ -777,6 +899,27 @@ class LinkService : Service(), MicForegroundController.Host {
         fun createStopIntent(context: Context): Intent {
             return Intent(context, LinkService::class.java).apply {
                 action = ACTION_STOP
+            }
+        }
+
+        fun createMediaProjectionConsentIntent(
+            context: Context,
+            resultCode: Int,
+            data: Intent,
+            reason: String = "consent_dialog"
+        ): Intent {
+            return Intent(context, LinkService::class.java).apply {
+                action = ACTION_MEDIA_PROJECTION_CONSENT
+                putExtra(EXTRA_START_REASON, reason)
+                putExtra(EXTRA_RESULT_CODE, resultCode)
+                putExtra(EXTRA_RESULT_DATA, data)
+            }
+        }
+
+        fun createStopPhoneAudioIntent(context: Context, reason: String = "manual"): Intent {
+            return Intent(context, LinkService::class.java).apply {
+                action = ACTION_STOP_PHONE_AUDIO
+                putExtra(EXTRA_START_REASON, reason)
             }
         }
     }

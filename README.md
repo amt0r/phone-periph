@@ -141,3 +141,24 @@ Verified directly on **OnePlus 11 (`CPH2447`, OxygenOS `CPH2447_16.0.5.1302(EX01
    - Play a **YouTube** video on the PC (PC speakers can stay on) and verify clean audio plays on the phone speaker/headphones controlled by the phone's **Media volume** rocker.
 4. **Verify Default Device Change (`IMMNotificationClient`):**
    - While PC Audio is streaming, change the Windows default playback device (or unplug/replug headphones) in **Windows Sound settings** and confirm the PC log records `Default render device changed` / `Active render device ... removed` and re-initializes loopback capture without stopping the stream.
+
+---
+
+### Stage 6 — Phone Audio -> PC + Loop Prevention (`S3`, `S4`)
+
+#### How to Run & Manual Test
+1. **Build & Install:**
+   - Rebuild and install `Phone\app\build\outputs\apk\debug\app-debug.apk` on OnePlus 11, and run `windows\Agent\bin\Debug\net8.0-windows\PhonePeriph.Agent.exe`.
+2. **Start Phone Audio -> PC:**
+   - Connect PC Agent to Phone (`Connected` green tray icon).
+   - Click **Start Phone Audio** in `LogForm` (or tray menu). Confirm Phone `PhoneAudioFeature` transitions to `NeedsUserAction(MEDIA_PROJECTION_CONSENT)`.
+   - On the phone, tap **Grant & Cast Phone Audio** (or tap **Cast Audio** on the `PhonePeriph LinkService` notification) and accept the Android system capture consent dialog.
+   - Play music/video on the phone (e.g., YouTube or Spotify). Confirm `PhoneAudio(tx): fps=50` on Phone, `PhoneAudio(rx): depth=60ms ...` on PC, and that the phone's audio is heard cleanly on the PC speakers mixed with other Windows audio.
+3. **Verify Loop Prevention (Both Audio Directions On):**
+   - With **Phone Audio** still active, click **Start PC Audio** in `LogForm`.
+   - Confirm the PC log records `ProcessExcludingLoopback` (`excludePid=...`) is active for `PcAudioFeature`.
+   - Play a sound on the phone: confirm it is heard **exactly once** on the PC speakers (and NOT echoed back to the phone).
+   - Play a sound on the PC (e.g., YouTube): confirm it is heard cleanly on the phone speaker.
+   - Leave both directions running for **5 minutes** and verify no echo or feedback builds up.
+4. **Verify `MediaProjection.Callback.onStop` (Spike S3):**
+   - Lock the phone screen or stop casting from the system status bar; confirm the phone log records `MediaProjection.Callback.onStop: reason=...` and transitions cleanly.

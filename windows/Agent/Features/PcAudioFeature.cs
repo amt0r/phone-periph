@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using PhonePeriph.Agent.Audio;
 using PhonePeriph.Agent.Session;
@@ -23,11 +24,14 @@ public sealed class PcAudioFeature : IFeature
     public const int FrameBytes = (SampleRate * FrameDurationMs / 1000) * ChannelsCount * 2; // 3840 bytes
     private const int MaxQueuedFrames = 4;
 
-    private readonly ILoopbackSource _loopbackSource;
+    private readonly ILoopbackSource _defaultLoopbackSource;
+    private readonly ILoopbackSource? _processExcludingLoopbackSource;
+    private ILoopbackSource _loopbackSource;
     private readonly ILogger<PcAudioFeature> _logger;
     private readonly ConcurrentQueue<byte[]> _txQueue = new();
 
     private readonly object _gate = new();
+    private readonly SemaphoreSlim _sourceSwitchGate = new(1, 1);
     private FeatureState _state = FeatureState.Off;
     private ISession? _session;
     private CancellationTokenSource? _sessionCts;
@@ -37,6 +41,7 @@ public sealed class PcAudioFeature : IFeature
     private Task? _statsTask;
 
     private volatile bool _streaming;
+    private bool _excludeSelfProcess;
     private long _audioFramesSentThisSec;
     private long _gapFramesSentThisSec;
     private double _lastOutputDbfs = AudioLevelMeter.MinDbfs;
@@ -50,8 +55,22 @@ public sealed class PcAudioFeature : IFeature
     public PcAudioFeature(
         ILoopbackSource loopbackSource,
         ILogger<PcAudioFeature> logger)
+        : this(new[] { loopbackSource }, logger)
     {
-        _loopbackSource = loopbackSource;
+    }
+
+    [ActivatorUtilitiesConstructor]
+    public PcAudioFeature(
+        IEnumerable<ILoopbackSource> loopbackSources,
+        ILogger<PcAudioFeature> logger)
+    {
+        var sources = loopbackSources.ToList();
+        _defaultLoopbackSource = sources.FirstOrDefault(s => s is WasapiLoopbackSource)
+            ?? sources.FirstOrDefault(s => !string.Equals(s.Id, ProcessExcludingLoopback.SourceId, StringComparison.OrdinalIgnoreCase))
+            ?? throw new ArgumentException("At least one default ILoopbackSource must be registered", nameof(loopbackSources));
+        _processExcludingLoopbackSource = sources.FirstOrDefault(s =>
+            string.Equals(s.Id, ProcessExcludingLoopback.SourceId, StringComparison.OrdinalIgnoreCase));
+        _loopbackSource = _defaultLoopbackSource;
         _logger = logger;
     }
 
@@ -64,7 +83,77 @@ public sealed class PcAudioFeature : IFeature
 
     public bool IsStreaming => _streaming;
 
+    public string ActiveLoopbackSourceId => _loopbackSource.Id;
+
     public event Action<FeatureState>? StateChanged;
+
+    /// <summary>
+    /// Automatically switches between the default endpoint loopback (<see cref="WasapiLoopbackSource"/>)
+    /// and <see cref="ProcessExcludingLoopback"/> so phone audio played by this process is excluded
+    /// from PC-to-Phone capture when both audio directions are active.
+    /// </summary>
+    public async Task SetExcludeSelfProcessAsync(bool exclude, CancellationToken ct = default)
+    {
+        await _sourceSwitchGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (_excludeSelfProcess == exclude) return;
+            _excludeSelfProcess = exclude;
+
+            ILoopbackSource desired = (exclude && _processExcludingLoopbackSource is not null)
+                ? _processExcludingLoopbackSource
+                : _defaultLoopbackSource;
+
+            if (ReferenceEquals(desired, _loopbackSource)) return;
+
+            ILoopbackSource previous = _loopbackSource;
+            if (!_streaming)
+            {
+                _loopbackSource = desired;
+                _logger.LogInformation(
+                    "PcAudio loopback source pre-selected: {Previous} -> {Next} (excludeSelf={Exclude})",
+                    previous.Id,
+                    desired.Id,
+                    exclude);
+                if (_session is not null)
+                {
+                    Transition(FeatureState.Active, $"source={desired.Id}");
+                }
+                return;
+            }
+
+            _logger.LogInformation(
+                "Hot-swapping PcAudio loopback source: {Previous} -> {Next} (excludeSelf={Exclude})",
+                previous.Id,
+                desired.Id,
+                exclude);
+
+            previous.FrameAvailable -= OnLoopbackFrameAvailable;
+            try { await previous.StopAsync(ct).ConfigureAwait(false); } catch { /* ignore */ }
+
+            _loopbackSource = desired;
+            ClearTxQueue();
+            desired.FrameAvailable += OnLoopbackFrameAvailable;
+            try
+            {
+                await desired.StartAsync(SampleRate, ChannelsCount, ct).ConfigureAwait(false);
+                Transition(FeatureState.Active, $"streaming({desired.CurrentDeviceName ?? desired.Id})");
+            }
+            catch (Exception ex)
+            {
+                desired.FrameAvailable -= OnLoopbackFrameAvailable;
+                _logger.LogError(ex, "Failed starting {Next}; falling back to {Fallback}", desired.Id, previous.Id);
+                _loopbackSource = previous;
+                previous.FrameAvailable += OnLoopbackFrameAvailable;
+                await previous.StartAsync(SampleRate, ChannelsCount, ct).ConfigureAwait(false);
+                Transition(FeatureState.Active, $"streaming({previous.CurrentDeviceName ?? previous.Id})");
+            }
+        }
+        finally
+        {
+            _sourceSwitchGate.Release();
+        }
+    }
 
     public async Task StartAsync(ISession session, CancellationToken ct = default)
     {
