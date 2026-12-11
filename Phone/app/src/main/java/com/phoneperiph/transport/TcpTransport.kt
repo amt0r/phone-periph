@@ -110,6 +110,10 @@ class TcpTransport(
     private fun configureSocket(s: Socket) {
         runCatching { s.tcpNoDelay = true }
         runCatching { s.keepAlive = true }
+        runCatching { s.sendBufferSize = 32 * 1024 }
+        runCatching { s.receiveBufferSize = 32 * 1024 }
+        // DSCP EF (0xB8) maps to WMM AC_VO on Android/Linux Wi-Fi to avoid power-save batching.
+        runCatching { s.trafficClass = 0xB8 }
     }
 
     companion object {

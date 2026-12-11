@@ -47,7 +47,9 @@ public sealed class TcpTransport : ITransport, IDisposable
         var client = new TcpClient
         {
             NoDelay = true,
-            SendTimeout = WriteTimeoutMs
+            SendTimeout = WriteTimeoutMs,
+            SendBufferSize = 32 * 1024,
+            ReceiveBufferSize = 32 * 1024
         };
         client.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
 

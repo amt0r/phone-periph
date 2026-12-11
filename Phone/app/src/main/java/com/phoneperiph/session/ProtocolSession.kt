@@ -76,7 +76,10 @@ class ProtocolSession(
     private val nextPingId = AtomicLong(1L)
 
     private val highPriorityQueue = Channel<Frame>(capacity = QUEUE_CAPACITY)
-    private val normalPriorityQueue = Channel<Frame>(capacity = QUEUE_CAPACITY)
+    private val normalPriorityQueue = Channel<Frame>(
+        capacity = NORMAL_QUEUE_CAPACITY,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
     private val handshakeChannel = Channel<ControlMessage>(capacity = 32)
     private val channelFlows = ConcurrentHashMap<Int, MutableSharedFlow<Frame>>()
 
@@ -400,6 +403,7 @@ class ProtocolSession(
         private const val TAG = "ProtocolSession"
         private const val READ_BUFFER_SIZE = 16 * 1024
         private const val QUEUE_CAPACITY = 256
+        private const val NORMAL_QUEUE_CAPACITY = 32
         const val DEFAULT_HANDSHAKE_TIMEOUT_MS = 10_000L
         const val DEFAULT_WRITE_TIMEOUT_MS = 5_000L
         const val DEFAULT_PING_INTERVAL_MS = 1_000L

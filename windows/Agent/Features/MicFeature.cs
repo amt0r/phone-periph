@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Microsoft.Extensions.Logging;
 using PhonePeriph.Agent.Audio;
 using PhonePeriph.Agent.Config;
@@ -39,7 +40,14 @@ public sealed class MicFeature : IFeature
     private Task? _statsTask;
     private volatile bool _streamActive;
     private volatile bool _sinkOpened;
+    private long _suppressIncomingUntilTicks;
     private double _lastInputDbfs = AudioLevelMeter.MinDbfs;
+
+    [DllImport("winmm.dll", ExactSpelling = true)]
+    private static extern uint timeBeginPeriod(uint periodMs);
+
+    [DllImport("winmm.dll", ExactSpelling = true)]
+    private static extern uint timeEndPeriod(uint periodMs);
 
     public MicFeature(
         IEnumerable<IVirtualMicSink> sinks,
@@ -98,6 +106,10 @@ public sealed class MicFeature : IFeature
         else
         {
             Transition(FeatureState.Active, $"sink={sink.Id}");
+            if (sink is VbCableSink)
+            {
+                await EnsureSinkOpenedAsync(ct).ConfigureAwait(false);
+            }
         }
 
         _rxTask = Task.Run(() => ReceiveAudioLoopAsync(session, runCts.Token), CancellationToken.None);
@@ -167,6 +179,7 @@ public sealed class MicFeature : IFeature
         }
 
         var audioParams = new AudioParams(SampleRate, ChannelsCount, AudioParams.CodecPcm16);
+        Volatile.Write(ref _suppressIncomingUntilTicks, 0);
         var msg = new ControlMessage.StartFeature(FeatureId, audioParams.ToJsonObject());
         await SendControlAsync(session, msg, ct).ConfigureAwait(false);
         _logger.LogInformation("Sent StartFeature(mic) 48000Hz/1ch/pcm16 to phone");
@@ -182,9 +195,10 @@ public sealed class MicFeature : IFeature
             sink = _activeSink;
         }
 
+        Volatile.Write(ref _suppressIncomingUntilTicks, Environment.TickCount64 + 500);
         _streamActive = false;
         _jitterBuffer.Reset();
-        if (sink is not null && _sinkOpened)
+        if (sink is not null && _sinkOpened && sink is not VbCableSink)
         {
             await sink.CloseAsync(ct).ConfigureAwait(false);
             _sinkOpened = false;
@@ -203,6 +217,11 @@ public sealed class MicFeature : IFeature
         {
             await foreach (var frame in session.IncomingFramesAsync(Channels.Mic, ct).ConfigureAwait(false))
             {
+                if (Environment.TickCount64 < Volatile.Read(ref _suppressIncomingUntilTicks))
+                {
+                    continue;
+                }
+
                 if (!_sinkOpened)
                 {
                     await EnsureSinkOpenedAsync(ct).ConfigureAwait(false);
@@ -246,11 +265,15 @@ public sealed class MicFeature : IFeature
                     string.Equals(fs.Feature, FeatureId, StringComparison.Ordinal))
                 {
                     _logger.LogInformation("Phone MicFeature state={State} detail={Detail}", fs.State, fs.Detail ?? "");
-                    if (string.Equals(fs.State, "stopped", StringComparison.OrdinalIgnoreCase))
+                    if (string.Equals(fs.State, "running", StringComparison.OrdinalIgnoreCase))
+                    {
+                        Volatile.Write(ref _suppressIncomingUntilTicks, 0);
+                    }
+                    else if (string.Equals(fs.State, "stopped", StringComparison.OrdinalIgnoreCase))
                     {
                         _streamActive = false;
                         _jitterBuffer.Reset();
-                        if (_activeSink is not null && _sinkOpened)
+                        if (_activeSink is not null && _sinkOpened && _activeSink is not VbCableSink)
                         {
                             await _activeSink.CloseAsync(CancellationToken.None).ConfigureAwait(false);
                             _sinkOpened = false;
@@ -265,6 +288,7 @@ public sealed class MicFeature : IFeature
     private async Task PlaybackPumpLoopAsync(CancellationToken ct)
     {
         var playBuf = new byte[FrameBytes];
+        bool timerPeriodSet = timeBeginPeriod(1) == 0;
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(FrameDurationMs));
 
         try
@@ -283,6 +307,13 @@ public sealed class MicFeature : IFeature
         catch (Exception ex)
         {
             _logger.LogError(ex, "MicFeature playback pump failed");
+        }
+        finally
+        {
+            if (timerPeriodSet)
+            {
+                timeEndPeriod(1);
+            }
         }
     }
 
