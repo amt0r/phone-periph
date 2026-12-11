@@ -427,6 +427,17 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
             }
         }
 
+        serviceScope.launch {
+            phoneAudioFeature.consentRequests.collect { trigger ->
+                val nm = getSystemService(NotificationManager::class.java)
+                val label = currentFgsLabel()
+                nm?.notify(
+                    NOTIFICATION_ID,
+                    buildNotification("Phone Audio requested ($trigger) • Tap 'Cast Audio' • FGS: $label")
+                )
+            }
+        }
+
         heartbeatJob?.cancel()
         heartbeatJob = serviceScope.launch {
             while (isActive) {

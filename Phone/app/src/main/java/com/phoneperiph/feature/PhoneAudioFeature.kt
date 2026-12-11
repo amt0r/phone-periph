@@ -17,8 +17,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -51,6 +54,9 @@ class PhoneAudioFeature @Inject constructor(
 
     private val _state = MutableStateFlow<FeatureState>(FeatureState.Off)
     override val state: StateFlow<FeatureState> = _state.asStateFlow()
+
+    private val _consentRequests = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val consentRequests: SharedFlow<String> = _consentRequests.asSharedFlow()
 
     private var activeSession: Session? = null
     private var controlJob: Job? = null
@@ -174,6 +180,7 @@ class PhoneAudioFeature @Inject constructor(
                 logBuffer.w(TAG, "Cannot start PhoneAudio ($trigger): no active MediaProjection -> NeedsUserAction(MEDIA_PROJECTION_CONSENT)")
                 transition(FeatureState.NeedsUserAction(MediaProjectionCaptureBackend.CONSENT_REASON))
                 sendFeatureState("needs_user_action", MediaProjectionCaptureBackend.CONSENT_REASON)
+                _consentRequests.tryEmit(trigger)
                 return
             }
 
@@ -183,6 +190,7 @@ class PhoneAudioFeature @Inject constructor(
                 logBuffer.w(TAG, "Cannot start PhoneAudio ($trigger): $msg")
                 transition(FeatureState.NeedsUserAction(MediaProjectionCaptureBackend.CONSENT_REASON))
                 sendFeatureState("needs_user_action", MediaProjectionCaptureBackend.CONSENT_REASON)
+                _consentRequests.tryEmit(trigger)
                 return
             }
 

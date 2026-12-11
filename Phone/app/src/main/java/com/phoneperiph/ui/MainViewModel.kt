@@ -67,6 +67,8 @@ class MainViewModel @Inject constructor(
     private val permissionSummary = MutableStateFlow(readPermissions())
     private val localInterfaces = MutableStateFlow(NetworkInterfaceEnumerator.listUpIpv4Interfaces())
 
+    val phoneAudioConsentRequests = phoneAudioFeature.consentRequests
+
     private var persistJob: Job? = null
 
     val uiState: StateFlow<MainUiState> = combine(

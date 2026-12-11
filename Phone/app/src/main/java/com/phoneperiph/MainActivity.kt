@@ -2,6 +2,7 @@ package com.phoneperiph
 
 import android.Manifest
 import android.content.Intent
+import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
@@ -109,7 +110,18 @@ private fun MainScreen(
         viewModel.onMediaProjectionConsentRequested(trigger)
         val mgr = context.getSystemService(MediaProjectionManager::class.java)
         if (mgr != null) {
-            mediaProjectionLauncher.launch(mgr.createScreenCaptureIntent())
+            val captureIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                mgr.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+            } else {
+                mgr.createScreenCaptureIntent()
+            }
+            mediaProjectionLauncher.launch(captureIntent)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.phoneAudioConsentRequests.collect { trigger ->
+            launchMediaProjectionConsent(trigger)
         }
     }
 
