@@ -10,6 +10,7 @@ import android.view.KeyEvent
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputConnectionWrapper
+import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
@@ -30,6 +31,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -64,11 +69,33 @@ fun KeyboardScreen(
     modifier: Modifier = Modifier
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
+    val context = LocalContext.current
+    val view = LocalView.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
     val currentOnStart by rememberUpdatedState(onScreenStart)
     val currentOnStop by rememberUpdatedState(onScreenStop)
     val currentTextDiff by rememberUpdatedState(onTextDiff)
     val currentEmptyBackspace by rememberUpdatedState(onEmptyBackspace)
     val currentSpecialKey by rememberUpdatedState(onSpecialKey)
+    val editTextRef = remember { arrayOfNulls<RemoteInputEditText>(1) }
+
+    val hideIme: () -> Unit = {
+        val editText = editTextRef[0]
+        editText?.clearFocus()
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+        val imm = context.getSystemService(InputMethodManager::class.java)
+        val token = editText?.windowToken ?: view.windowToken
+        if (token != null) {
+            imm?.hideSoftInputFromWindow(token, 0)
+        }
+    }
+
+    val handleBack: () -> Unit = {
+        hideIme()
+        onBack()
+    }
 
     DisposableEffect(lifecycleOwner) {
         var active = false
@@ -82,6 +109,7 @@ fun KeyboardScreen(
         fun deactivate() {
             if (!active) return
             active = false
+            hideIme()
             currentOnStop()
         }
 
@@ -103,9 +131,7 @@ fun KeyboardScreen(
         }
     }
 
-    BackHandler(onBack = onBack)
-
-    var editTextRef: RemoteInputEditText? = remember { null }
+    BackHandler(onBack = handleBack)
 
     Column(
         modifier = modifier
@@ -120,7 +146,7 @@ fun KeyboardScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             OutlinedButton(
-                onClick = onBack,
+                onClick = handleBack,
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
             ) {
                 Text("Back", fontSize = 12.sp)
@@ -137,7 +163,7 @@ fun KeyboardScreen(
                 )
             }
             OutlinedButton(
-                onClick = { editTextRef?.clearLocalBuffer() },
+                onClick = { editTextRef[0]?.clearLocalBuffer() },
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
             ) {
                 Text("Clear", fontSize = 11.sp)
@@ -157,9 +183,9 @@ fun KeyboardScreen(
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .height(38.dp)
+                            .height(36.dp)
                     ) {
-                        Text(mod.label, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text("${mod.label}+", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                 } else {
                     OutlinedButton(
@@ -167,11 +193,26 @@ fun KeyboardScreen(
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .height(38.dp)
+                            .height(36.dp)
                     ) {
-                        Text(mod.label, fontSize = 12.sp)
+                        Text("${mod.label}+", fontSize = 12.sp)
                     }
                 }
+            }
+        }
+
+        // Direct standalone modifier key taps (e.g. Win for Start menu, or Alt+ + Shift)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            for (mod in KeyboardModifier.entries) {
+                SpecialKeyButton(
+                    label = mod.label,
+                    vk = mod.vk,
+                    onSpecialKey = onSpecialKey,
+                    modifier = Modifier.weight(1f)
+                )
             }
         }
 
@@ -205,7 +246,7 @@ fun KeyboardScreen(
                 .weight(1f),
             factory = { ctx ->
                 RemoteInputEditText(ctx).apply {
-                    editTextRef = this
+                    editTextRef[0] = this
                     onDiffCallback = { prev, next -> currentTextDiff(prev, next) }
                     onEmptyBackspaceCallback = { count -> currentEmptyBackspace(count) }
                     onEnterKeyCallback = { currentSpecialKey(WindowsVirtualKeys.VK_RETURN) }
@@ -213,10 +254,16 @@ fun KeyboardScreen(
                 }
             },
             update = { view ->
-                editTextRef = view
+                editTextRef[0] = view
                 view.onDiffCallback = { prev, next -> currentTextDiff(prev, next) }
                 view.onEmptyBackspaceCallback = { count -> currentEmptyBackspace(count) }
                 view.onEnterKeyCallback = { currentSpecialKey(WindowsVirtualKeys.VK_RETURN) }
+            },
+            onRelease = { view ->
+                hideIme()
+                if (editTextRef[0] === view) {
+                    editTextRef[0] = null
+                }
             }
         )
     }

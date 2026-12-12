@@ -87,4 +87,39 @@ class KeyboardDiffTest {
             events
         )
     }
+
+    @Test
+    fun buildEventsForSpecialKey_supportsStandaloneModifierTapAndDeduplicatesSameModifier() {
+        // Standalone Win key tap
+        val winTap = TextDiffEngine.buildEventsForSpecialKey(WindowsVirtualKeys.VK_LWIN, ModifierState())
+        assertEquals(
+            listOf(
+                KeyboardEvent.KeyDown(WindowsVirtualKeys.VK_LWIN),
+                KeyboardEvent.KeyUp(WindowsVirtualKeys.VK_LWIN)
+            ),
+            winTap
+        )
+
+        // Tapping Win while Win+ is already armed must not duplicate KeyDown/KeyUp
+        val winDedup = TextDiffEngine.buildEventsForSpecialKey(
+            WindowsVirtualKeys.VK_LWIN,
+            ModifierState(win = true)
+        )
+        assertEquals(winTap, winDedup)
+
+        // Combining Alt+ with Shift tap (e.g. switch Windows keyboard layout)
+        val altShift = TextDiffEngine.buildEventsForSpecialKey(
+            WindowsVirtualKeys.VK_SHIFT,
+            ModifierState(alt = true)
+        )
+        assertEquals(
+            listOf(
+                KeyboardEvent.KeyDown(WindowsVirtualKeys.VK_MENU),
+                KeyboardEvent.KeyDown(WindowsVirtualKeys.VK_SHIFT),
+                KeyboardEvent.KeyUp(WindowsVirtualKeys.VK_SHIFT),
+                KeyboardEvent.KeyUp(WindowsVirtualKeys.VK_MENU)
+            ),
+            altShift
+        )
+    }
 }

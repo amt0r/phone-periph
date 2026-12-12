@@ -155,7 +155,7 @@ object TextDiffEngine {
     }
 
     fun buildEventsForSpecialKey(vk: Int, modifiers: ModifierState): List<KeyboardEvent> {
-        val modVks = modifiers.activeVirtualKeys()
+        val modVks = modifiers.activeVirtualKeys().filter { it != vk }
         val events = ArrayList<KeyboardEvent>(modVks.size * 2 + 2)
         for (modVk in modVks) {
             events.add(KeyboardEvent.KeyDown(modVk))
