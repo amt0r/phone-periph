@@ -44,7 +44,8 @@ Target devices: **OnePlus 11 (Android 16, compileSdk/targetSdk 36)** and **Windo
 - **Stage 5 — PC Audio -> Phone Speaker** *(done)*: Windows `WasapiLoopbackSource` (`IMMNotificationClient` device switching) + Android `AudioTrack` low-latency playback with jitter/drift control.
 - **Stage 6 — Phone Audio -> PC + Loop Prevention** *(done)*: Android audio-only `MediaProjectionCaptureBackend` (`S3`, no `VirtualDisplay`), Windows `PhoneAudioFeature` (`WasapiDefaultRenderSink` with `IMMNotificationClient`), and `ProcessExcludingLoopback` (`S4`, automatic loop prevention when both audio directions run).
 - **Stage 7 — Automatic Endpoint Discovery & Transport Switching** *(done)*: Windows `IEndpointResolver` chain (`UsbTetherResolver` -> `LastKnownResolver` -> `MdnsResolver` via `Zeroconf`), staggered parallel racing (USB immediate, others +500 ms), first-auth-wins, `NetworkChange` monitoring, seamless higher-priority migration without dropping active audio features, and Android `NsdManager` (`_phoneperiph._tcp`) + `ConnectivityManager.NetworkCallback` transport logging.
-- **Stage 8+ — Air Mouse & Keyboard** *(planned)*: Gyroscope air mouse and keyboard input.
+- **Stage 8 — Shared Settings & Feature Orchestration** *(done)*: Synchronized `SettingsDocument` (`version` + `updatedBy` tie-breaking, unknown-field preservation), centralized `FeatureOrchestrator` (`desired = enabled && connected`), tray menu feature toggles, and high-priority `NeedsUserAction` notifications.
+- **Stage 9 — Air Mouse & Keyboard** *(done)*: Gyroscope air mouse (`MouseFeature`, `AirMouseScreen`, 8 ms coalescing, configurable axis mapping + debug panel, `HIGH_SAMPLING_RATE_SENSORS`), live diff `KeyboardScreen` (emoji + Backspace + special keys + sticky modifiers), Windows `SendInput` + UIPI foreground elevation warning + Ping `RTT / 2` one-way delay logging, auto-started/stopped by screen lifecycle (`< 200 ms`).
 
 ## How to Run and Manual Test
 
@@ -235,3 +236,28 @@ By default Windows assigns the USB RNDIS adapter (`Ethernet 2` / `Remote NDIS ba
 5. **Test 4 — `NeedsUserAction` Notification & UI Button:**
    - Revoke `RECORD_AUDIO` permission or enable **Phone Audio** without prior `MediaProjection` consent.
    - Confirm the phone raises a high-priority notification with an action button (`Grant Permission`, `Grant Cast Consent`, or `Start from Foreground`) and displays the matching button in `MainActivity`, while PC tray/log shows `Remote: NeedsUserAction(...)`. Tap the button to grant and confirm the feature transitions directly to `Active`.
+
+---
+
+### Stage 9 — Air Mouse & Keyboard (Screen-Lifecycle Auto-Start)
+
+1. **Build & Install:**
+   - Rebuild and install `Phone\app\build\outputs\apk\debug\app-debug.apk` on OnePlus 11.
+   - Run `windows\Agent\bin\Debug\net8.0-windows\PhonePeriph.Agent.exe` (or `dotnet run --project windows\Agent\PhonePeriph.Agent.csproj`) and wait for the green tray icon (`Connected`).
+2. **Test 1 — Screen-Lifecycle Auto-Start (< 200 ms) & Auto-Stop:**
+   - On the phone home screen, tap **Air Mouse**. Confirm `AirMouseScreen` opens with screen kept on, sends `StartFeature(mouse)`, and `L:Active | R:Active | start=<200ms` appears in the header; confirm PC logs `Remote StartFeature(mouse) received` and `MouseFeature started`.
+   - Press **Back** (or lock/background the phone) and confirm PC logs `Remote StopFeature(mouse) received` and `MouseFeature stopped`.
+   - Repeat with **Keyboard**: tap **Keyboard**, confirm `< 200 ms` start, then press **Back** and confirm `KeyboardFeature stopped`.
+3. **Test 2 — Air Mouse Orientation, Hold-to-Move, Buttons, Scroll & Coalescing:**
+   - Open **Air Mouse** and inspect the **Debug** panel (`Raw(rad/s): gx, gy, gz`, `Sensor`, `minDelay`, `gyroHz`, `txPps`).
+   - Hold the **HOLD TO MOVE** pad and move the phone like a pointer; if horizontal/vertical axes or signs don't match your grip, tap `X <-`, `Y <-`, `Inv`, or the `Yaw (-Z,-X)` / `Roll (+Y,-X)` presets until orientation feels natural, and tune **Sensitivity** / **Deadzone**.
+   - Release the **HOLD TO MOVE** pad and confirm cursor stops moving even while rotating the phone.
+   - Test **LEFT** and **RIGHT** buttons (click, double-click, and drag while holding **LEFT** + **HOLD TO MOVE**) and vertical dragging on the **SCROLL** strip.
+   - Confirm PC log prints `Mouse(rx): pps<=125 ... oneWay=.../...ms (rtt/2=...ms)`.
+4. **Test 3 — Live Keyboard Diff, Emoji Surrogates & Shortcuts:**
+   - Open **Keyboard**, click a standard text editor (e.g., Notepad) on Windows, and type words, autocorrect/swipe, newlines, and emoji (e.g. `😀`). Confirm characters and emoji appear live on PC, and deleting an emoji sends a single Backspace.
+   - Test special keys (`Esc`, `Tab`, `Enter`, `Bksp`, `Del`, `←`, `↑`, `↓`, `→`) and sticky modifiers (`Ctrl` + `c` / `Ctrl` + `v`, `Alt` + `Tab`, `Win`).
+   - Confirm PC log prints `Keyboard(rx): events=... oneWay=.../...ms (rtt/2=...ms)`.
+5. **Test 4 — UIPI Elevated Window Note:**
+   - Focus an elevated Windows window (e.g., **Task Manager** or an Administrator PowerShell window) and move the mouse or type from the phone.
+   - Confirm Windows Agent logs `UIPI note: foreground window '...' (pid=...) is elevated (...); Windows UIPI blocks mouse/keyboard input into elevated windows.` while normal non-elevated windows resume working immediately.

@@ -21,6 +21,18 @@ public sealed class FeatureOrchestrator : IAsyncDisposable
         PhoneAudioFeature.FeatureId
     ];
 
+    public static readonly IReadOnlyList<string> OnDemandFeatures =
+    [
+        MouseFeature.FeatureId,
+        KeyboardFeature.FeatureId
+    ];
+
+    public static readonly IReadOnlyList<string> ReportedFeatures =
+    [
+        ..ManagedFeatures,
+        ..OnDemandFeatures
+    ];
+
     private readonly IFeatureRegistry _featureRegistry;
     private readonly ISettingsStore _settingsStore;
     private readonly Func<CancellationToken, Task<string>> _deviceIdProvider;
@@ -63,7 +75,7 @@ public sealed class FeatureOrchestrator : IAsyncDisposable
         _deviceIdProvider = deviceIdProvider;
         _logger = logger;
 
-        foreach (string id in ManagedFeatures)
+        foreach (string id in ReportedFeatures)
         {
             _remoteStates[id] = FeatureState.Off;
         }
@@ -163,7 +175,8 @@ public sealed class FeatureOrchestrator : IAsyncDisposable
 
             foreach (var kvp in _featureRegistry.Features)
             {
-                if (!ManagedFeatures.Contains(kvp.Key, StringComparer.Ordinal))
+                if (!ManagedFeatures.Contains(kvp.Key, StringComparer.Ordinal) &&
+                    !OnDemandFeatures.Contains(kvp.Key, StringComparer.Ordinal))
                 {
                     await kvp.Value.StartAsync(session, ct).ConfigureAwait(false);
                 }
@@ -201,11 +214,19 @@ public sealed class FeatureOrchestrator : IAsyncDisposable
             var doc = CurrentSettings;
             foreach (var kvp in _featureRegistry.Features)
             {
-                if (!ManagedFeatures.Contains(kvp.Key, StringComparer.Ordinal))
+                if (!ManagedFeatures.Contains(kvp.Key, StringComparer.Ordinal) &&
+                    !OnDemandFeatures.Contains(kvp.Key, StringComparer.Ordinal))
                 {
                     await kvp.Value.MigrateSessionAsync(newSession, ct).ConfigureAwait(false);
                 }
-                else if (doc.IsFeatureEnabled(kvp.Key) && kvp.Value.State.Status != FeatureStatus.Off)
+                else if (ManagedFeatures.Contains(kvp.Key, StringComparer.Ordinal) &&
+                         doc.IsFeatureEnabled(kvp.Key) &&
+                         kvp.Value.State.Status != FeatureStatus.Off)
+                {
+                    await kvp.Value.MigrateSessionAsync(newSession, ct).ConfigureAwait(false);
+                }
+                else if (OnDemandFeatures.Contains(kvp.Key, StringComparer.Ordinal) &&
+                         kvp.Value.State.Status != FeatureStatus.Off)
                 {
                     await kvp.Value.MigrateSessionAsync(newSession, ct).ConfigureAwait(false);
                 }
@@ -236,7 +257,7 @@ public sealed class FeatureOrchestrator : IAsyncDisposable
             }
             _isConnected = false;
 
-            foreach (string id in ManagedFeatures)
+            foreach (string id in ReportedFeatures)
             {
                 _remoteStates[id] = FeatureState.Off;
             }
@@ -321,6 +342,12 @@ public sealed class FeatureOrchestrator : IAsyncDisposable
                     case ControlMessage.FeatureState fsMsg:
                         HandleRemoteFeatureState(fsMsg);
                         break;
+                    case ControlMessage.StartFeature startMsg:
+                        await HandleRemoteStartFeatureAsync(session, startMsg, ct).ConfigureAwait(false);
+                        break;
+                    case ControlMessage.StopFeature stopMsg:
+                        await HandleRemoteStopFeatureAsync(session, stopMsg, ct).ConfigureAwait(false);
+                        break;
                 }
             }
         }
@@ -381,9 +408,47 @@ public sealed class FeatureOrchestrator : IAsyncDisposable
         }
     }
 
+    private async Task HandleRemoteStartFeatureAsync(ISession session, ControlMessage.StartFeature msg, CancellationToken ct)
+    {
+        if (!OnDemandFeatures.Contains(msg.Feature, StringComparer.Ordinal)) return;
+
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (!ReferenceEquals(_activeSession, session)) return;
+            var feature = _featureRegistry.Get(msg.Feature);
+            if (feature is null) return;
+            _logger.LogInformation("Remote StartFeature({Feature}) received", msg.Feature);
+            await feature.StartAsync(session, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private async Task HandleRemoteStopFeatureAsync(ISession session, ControlMessage.StopFeature msg, CancellationToken ct)
+    {
+        if (!OnDemandFeatures.Contains(msg.Feature, StringComparer.Ordinal)) return;
+
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (!ReferenceEquals(_activeSession, session)) return;
+            var feature = _featureRegistry.Get(msg.Feature);
+            if (feature is null) return;
+            _logger.LogInformation("Remote StopFeature({Feature}) received", msg.Feature);
+            await feature.StopAsync(ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     private void HandleRemoteFeatureState(ControlMessage.FeatureState msg)
     {
-        if (!ManagedFeatures.Contains(msg.Feature, StringComparer.Ordinal)) return;
+        if (!ReportedFeatures.Contains(msg.Feature, StringComparer.Ordinal)) return;
         var parsed = FeatureStateWireCodec.FromWire(msg.State, msg.Detail);
         _remoteStates[msg.Feature] = parsed;
         _logger.LogInformation("Remote feature state: {Feature}={State}", msg.Feature, parsed);
@@ -428,7 +493,7 @@ public sealed class FeatureOrchestrator : IAsyncDisposable
     {
         ISession? session;
         lock (_stateReportGate) session = _activeSession;
-        if (session is not null && ManagedFeatures.Contains(featureId, StringComparer.Ordinal))
+        if (session is not null && ReportedFeatures.Contains(featureId, StringComparer.Ordinal))
         {
             _ = Task.Run(() => ReportChangedFeatureStatesAsync(session));
         }
@@ -441,7 +506,7 @@ public sealed class FeatureOrchestrator : IAsyncDisposable
         lock (_stateReportGate)
         {
             if (!ReferenceEquals(_activeSession, session)) return;
-            foreach (string featureId in ManagedFeatures)
+            foreach (string featureId in ReportedFeatures)
             {
                 var state = _featureRegistry.States.TryGetValue(featureId, out var st) ? st : FeatureState.Off;
                 if (!_lastReportedStates.TryGetValue(featureId, out var prev) || prev != state)

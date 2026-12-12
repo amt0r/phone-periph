@@ -6,7 +6,8 @@ public sealed record RttStats(
     double? P50Ms = null,
     double? P95Ms = null,
     double? AvgMs = null,
-    int SampleCount60s = 0);
+    int SampleCount60s = 0,
+    double? ClockOffsetUs = null);
 
 /// <summary>
 /// Tracks round-trip time samples over a sliding 60-second window plus session-wide average.
@@ -19,6 +20,7 @@ public sealed class RttTracker
     private readonly object _gate = new();
     private readonly Queue<(long TimestampMs, double RttMs)> _window = new();
     private double? _ewma;
+    private double? _clockOffsetUs;
     private double _totalSum;
     private long _totalCount;
 
@@ -29,7 +31,7 @@ public sealed class RttTracker
         _nowMs = nowMs ?? (() => Environment.TickCount64);
     }
 
-    public RttStats RecordSample(double rttMs)
+    public RttStats RecordSample(double rttMs, double? clockOffsetSampleUs = null)
     {
         lock (_gate)
         {
@@ -45,6 +47,17 @@ public sealed class RttTracker
             _ewma = _ewma.HasValue
                 ? _ewmaAlpha * clamped + (1.0 - _ewmaAlpha) * _ewma.Value
                 : clamped;
+            if (clockOffsetSampleUs is double offsetSample)
+            {
+                if (_clockOffsetUs is null || Math.Abs(offsetSample - _clockOffsetUs.Value) > 500_000.0)
+                {
+                    _clockOffsetUs = offsetSample;
+                }
+                else
+                {
+                    _clockOffsetUs = _ewmaAlpha * offsetSample + (1.0 - _ewmaAlpha) * _clockOffsetUs.Value;
+                }
+            }
             _totalSum += clamped;
             _totalCount++;
 
@@ -55,7 +68,8 @@ public sealed class RttTracker
                 P50Ms: Percentile(sorted, 0.50),
                 P95Ms: Percentile(sorted, 0.95),
                 AvgMs: _totalCount > 0 ? _totalSum / _totalCount : null,
-                SampleCount60s: sorted.Length);
+                SampleCount60s: sorted.Length,
+                ClockOffsetUs: _clockOffsetUs);
         }
     }
 

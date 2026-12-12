@@ -196,3 +196,15 @@ Validation log for real-device and OS-level assumptions on **OnePlus 11 (Android
   - **Numeric Settings Sync:** PASS — `mouse.sensitivity`, `mouse.deadzone`, and `mic.gain` synchronize cleanly across both peers with unknown fields preserved.
   - **Disconnect / Reconnect Auto-Restart:** PASS — offline settings edits merge cleanly on reconnect, and enabled features restart automatically without manual action where Android permits.
   - **`NeedsUserAction` Notification & UI Button:** PASS — when user permission or `MediaProjection` consent is required, Android raises the high-priority notification with an action button and displays the matching action button in the UI.
+
+---
+
+## Stage 9 — Air Mouse & Keyboard (Build Baseline & Device Checklist)
+
+- **Build & Unit Test Baseline:**
+  - Android: `:protocol:test` (`18/18` passed), `:app:testDebugUnitTest` (`22/22` passed, including `AirMouseMathTest`, `KeyboardDiffTest`, and `FeatureOrchestratorTest` on-demand lifecycle test), and `:app:assembleDebug` — `BUILD SUCCESSFUL`.
+  - Windows: `dotnet test windows\PcAgent.sln` (`PhonePeriph.Protocol.Tests` `26/26` passed; `PhonePeriph.Agent.Tests` `35/35` passed including `HidFeaturesTests` and `OnDemandHidFeatures_StartAndStopViaRemoteControlUnder200ms`) and `dotnet build windows\PhonePeriph.sln` (`0 Warning(s)`, `0 Error(s)`).
+- **Real-Device Measurements Pending Human Verification (`OnePlus 11 / Android 16 <-> Windows 11`):**
+  - Open `Air Mouse` and `Keyboard` screens with link up -> verify `< 200 ms` start time and clean stop on Back/screen-off.
+  - Record actual `MouseFeature` gyroscope rate (`100–200 Hz` / `SENSOR_DELAY_FASTEST` on OnePlus 11), `txPps` (<= `125 Hz` / 8 ms coalescing), and `oneWay` delay (`avg / p95 ms` vs `rtt/2`) over Wi-Fi and USB tether.
+  - Verify live `KeyboardScreen` diffing, emoji surrogate pairs (`😀`), `Ctrl`/`Shift`/`Alt`/`Win` chords, and UIPI warning log when an elevated window (e.g., Task Manager) is in foreground.

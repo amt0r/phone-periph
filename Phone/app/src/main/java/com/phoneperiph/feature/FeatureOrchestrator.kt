@@ -23,6 +23,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -64,6 +66,9 @@ class FeatureOrchestrator internal constructor(
     private val _remoteStates = MutableStateFlow(defaultRemoteStates())
     val remoteStates: StateFlow<Map<String, FeatureState>> = _remoteStates.asStateFlow()
 
+    private val _onDemandStartLatencyMs = MutableStateFlow<Map<String, Double>>(emptyMap())
+    val onDemandStartLatencyMs: StateFlow<Map<String, Double>> = _onDemandStartLatencyMs.asStateFlow()
+
     private val _isConnected = MutableStateFlow(false)
     val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
 
@@ -73,6 +78,8 @@ class FeatureOrchestrator internal constructor(
     private var controlRxJob: Job? = null
     private var stateReportJob: Job? = null
     private val lastReportedStates = HashMap<String, FeatureState>()
+    private val activeScreenFeatures = LinkedHashSet<String>()
+    private val startRequestTimestampsNs = ConcurrentHashMap<String, Long>()
 
     init {
         if (eagerInit) {
@@ -140,15 +147,24 @@ class FeatureOrchestrator internal constructor(
             // Send local Settings immediately after AuthOk per sync rule.
             sendControl(session, _settings.value.toControlMessage())
 
-            // Start non-managed helper features (e.g., echo).
+            // Start non-managed helper features (e.g., echo). On-demand screen features start only when visible.
             for ((id, feature) in featureRegistry.features) {
-                if (id !in MANAGED_FEATURES) {
+                if (id !in MANAGED_FEATURES && id !in ON_DEMAND_FEATURES) {
                     runCatching { feature.start(session) }
                         .onFailure { logBuffer.e(TAG, "Failed starting feature '$id'", it) }
                 }
             }
 
             reconcileLocked()
+
+            for (screenFeatureId in activeScreenFeatures) {
+                val feature = featureRegistry.get(screenFeatureId) ?: continue
+                startRequestTimestampsNs[screenFeatureId] = System.nanoTime()
+                sendControl(session, ControlMessage.StartFeature(screenFeatureId))
+                runCatching { feature.start(session) }
+                    .onFailure { logBuffer.e(TAG, "Failed starting on-demand feature '$screenFeatureId'", it) }
+            }
+
             reportCurrentFeatureStates(session)
         }
     }
@@ -169,12 +185,16 @@ class FeatureOrchestrator internal constructor(
 
             val doc = _settings.value
             for ((id, feature) in featureRegistry.features) {
-                if (id !in MANAGED_FEATURES) {
+                if (id !in MANAGED_FEATURES && id !in ON_DEMAND_FEATURES) {
                     runCatching { feature.migrateSession(newSession) }
                         .onFailure { logBuffer.e(TAG, "Failed migrating feature '$id'", it) }
-                } else if (doc.isFeatureEnabled(id) && feature.state.value != FeatureState.Off) {
+                } else if (id in MANAGED_FEATURES && doc.isFeatureEnabled(id) && feature.state.value != FeatureState.Off) {
                     runCatching { feature.migrateSession(newSession) }
                         .onFailure { logBuffer.e(TAG, "Failed migrating managed feature '$id'", it) }
+                } else if (id in activeScreenFeatures) {
+                    sendControl(newSession, ControlMessage.StartFeature(id))
+                    runCatching { feature.migrateSession(newSession) }
+                        .onFailure { logBuffer.e(TAG, "Failed migrating on-demand feature '$id'", it) }
                 }
             }
 
@@ -194,6 +214,44 @@ class FeatureOrchestrator internal constructor(
             _remoteStates.value = defaultRemoteStates()
             runCatching { featureRegistry.stopAll() }
                 .onFailure { logBuffer.e(TAG, "Failed stopping features on disconnect", it) }
+        }
+    }
+
+    suspend fun onScreenFeatureStarted(featureId: String) {
+        if (featureId !in ON_DEMAND_FEATURES) return
+        mutex.withLock {
+            ensureInitializedLocked()
+            activeScreenFeatures.add(featureId)
+            val session = activeSession
+            if (session == null) {
+                logBuffer.i(TAG, "Screen opened for '$featureId' while disconnected (will auto-start on connect)")
+                return
+            }
+            startRequestTimestampsNs[featureId] = System.nanoTime()
+            sendControl(session, ControlMessage.StartFeature(featureId))
+            val feature = featureRegistry.get(featureId)
+            if (feature != null) {
+                runCatching { feature.start(session) }
+                    .onFailure { logBuffer.e(TAG, "Failed starting screen feature '$featureId'", it) }
+            }
+        }
+    }
+
+    suspend fun onScreenFeatureStopped(featureId: String) {
+        if (featureId !in ON_DEMAND_FEATURES) return
+        mutex.withLock {
+            ensureInitializedLocked()
+            activeScreenFeatures.remove(featureId)
+            startRequestTimestampsNs.remove(featureId)
+            val feature = featureRegistry.get(featureId)
+            if (feature != null) {
+                runCatching { feature.stop() }
+                    .onFailure { logBuffer.e(TAG, "Failed stopping screen feature '$featureId'", it) }
+            }
+            val session = activeSession
+            if (session != null) {
+                sendControl(session, ControlMessage.StopFeature(featureId))
+            }
         }
     }
 
@@ -308,9 +366,25 @@ class FeatureOrchestrator internal constructor(
     }
 
     private fun handleRemoteFeatureState(msg: ControlMessage.FeatureState) {
-        if (msg.feature !in MANAGED_FEATURES) return
+        if (msg.feature !in REPORTED_FEATURES) return
         val parsed = parseWireFeatureState(msg.state, msg.detail)
         _remoteStates.value = _remoteStates.value + (msg.feature to parsed)
+        if (msg.feature in ON_DEMAND_FEATURES && parsed == FeatureState.Active) {
+            val startedNs = startRequestTimestampsNs.remove(msg.feature)
+            if (startedNs != null) {
+                val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000.0
+                _onDemandStartLatencyMs.value = _onDemandStartLatencyMs.value + (msg.feature to elapsedMs)
+                logBuffer.i(
+                    TAG,
+                    String.format(
+                        Locale.US,
+                        "On-demand feature '%s' remote active in %.1f ms",
+                        msg.feature,
+                        elapsedMs
+                    )
+                )
+            }
+        }
         logBuffer.d(TAG, "Remote feature state: ${msg.feature}=${formatFeatureStateShort(parsed)}")
     }
 
@@ -339,9 +413,13 @@ class FeatureOrchestrator internal constructor(
     }
 
     private suspend fun applyNonLifecycleSettings(doc: SettingsDocument) {
-        val micFeature = featureRegistry.get(MicFeature.ID) as? MicFeature ?: return
-        val source = MicAudioSource.fromWireName(doc.micSource)
-        micFeature.updateSettings(source, doc.micGain)
+        val micFeature = featureRegistry.get(MicFeature.ID) as? MicFeature
+        if (micFeature != null) {
+            val source = MicAudioSource.fromWireName(doc.micSource)
+            micFeature.updateSettings(source, doc.micGain)
+        }
+        val mouseFeature = featureRegistry.get(MouseFeature.ID) as? MouseFeature
+        mouseFeature?.updateSensitivityAndDeadzone(doc.mouseSensitivity, doc.mouseDeadzone)
     }
 
     private suspend fun reportCurrentFeatureStates(session: Session) {
@@ -352,7 +430,7 @@ class FeatureOrchestrator internal constructor(
         val toSend = ArrayList<Pair<String, FeatureState>>()
         synchronized(stateReportGuard) {
             if (activeSession !== session) return
-            for (featureId in MANAGED_FEATURES) {
+            for (featureId in REPORTED_FEATURES) {
                 val state = states[featureId] ?: FeatureState.Off
                 if (lastReportedStates[featureId] != state) {
                     lastReportedStates[featureId] = state
@@ -386,8 +464,15 @@ class FeatureOrchestrator internal constructor(
             PhoneAudioFeature.ID
         )
 
+        val ON_DEMAND_FEATURES: List<String> = listOf(
+            MouseFeature.ID,
+            KeyboardFeature.ID
+        )
+
+        val REPORTED_FEATURES: List<String> = MANAGED_FEATURES + ON_DEMAND_FEATURES
+
         private fun defaultRemoteStates(): Map<String, FeatureState> =
-            MANAGED_FEATURES.associateWith { FeatureState.Off }
+            REPORTED_FEATURES.associateWith { FeatureState.Off }
 
         private const val TAG = "FeatureOrchestrator"
     }

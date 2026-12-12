@@ -7,7 +7,9 @@ import com.phoneperiph.feature.DefaultFeatureRegistry
 import com.phoneperiph.feature.Feature
 import com.phoneperiph.feature.FeatureOrchestrator
 import com.phoneperiph.feature.FeatureState
+import com.phoneperiph.feature.KeyboardFeature
 import com.phoneperiph.feature.MicFeature
+import com.phoneperiph.feature.MouseFeature
 import com.phoneperiph.feature.PcAudioFeature
 import com.phoneperiph.feature.PhoneAudioFeature
 import com.phoneperiph.feature.UserActionReason
@@ -176,7 +178,15 @@ class FeatureOrchestratorTest {
         val mic = FakeFeature(MicFeature.ID, micOnStart)
         val pcAudio = FakeFeature(PcAudioFeature.ID)
         val phoneAudio = FakeFeature(PhoneAudioFeature.ID, phoneAudioOnStart)
-        val features = mapOf(mic.id to mic, pcAudio.id to pcAudio, phoneAudio.id to phoneAudio)
+        val mouse = FakeFeature(MouseFeature.ID)
+        val keyboard = FakeFeature(KeyboardFeature.ID)
+        val features = mapOf(
+            mic.id to mic,
+            pcAudio.id to pcAudio,
+            phoneAudio.id to phoneAudio,
+            mouse.id to mouse,
+            keyboard.id to keyboard,
+        )
         val registry = DefaultFeatureRegistry(features, logBuffer)
         val orchestrator = FeatureOrchestrator(
             featureRegistry = registry,
@@ -325,5 +335,37 @@ class FeatureOrchestratorTest {
 
         pcSession.close("test_done")
         phoneSession.close("test_done")
+    }
+
+    @Test
+    fun onDemandScreenFeatures_startAndStopOnLifecycleWithoutAutoStartingOnConnect() = runBlocking {
+        val (orchestrator, features, _) = createOrchestrator()
+        val mouse = features.getValue(MouseFeature.ID)
+        val keyboard = features.getValue(KeyboardFeature.ID)
+        val session = FakeSession("s-hid")
+
+        orchestrator.onSessionAuthenticated(session)
+        assertEquals(FeatureState.Off, mouse.state.value)
+        assertEquals(FeatureState.Off, keyboard.state.value)
+        assertEquals(0, mouse.startCalls)
+        assertEquals(0, keyboard.startCalls)
+
+        orchestrator.onScreenFeatureStarted(MouseFeature.ID)
+        assertEquals(FeatureState.Active, mouse.state.value)
+        assertEquals(1, mouse.startCalls)
+        assertTrue(session.sentControlMessages.any { it is ControlMessage.StartFeature && it.feature == MouseFeature.ID })
+
+        orchestrator.onScreenFeatureStopped(MouseFeature.ID)
+        assertEquals(FeatureState.Off, mouse.state.value)
+        assertEquals(1, mouse.stopCalls)
+        assertTrue(session.sentControlMessages.any { it is ControlMessage.StopFeature && it.feature == MouseFeature.ID })
+
+        orchestrator.onScreenFeatureStarted(KeyboardFeature.ID)
+        assertEquals(FeatureState.Active, keyboard.state.value)
+        assertTrue(session.sentControlMessages.any { it is ControlMessage.StartFeature && it.feature == KeyboardFeature.ID })
+
+        orchestrator.onScreenFeatureStopped(KeyboardFeature.ID)
+        assertEquals(FeatureState.Off, keyboard.state.value)
+        assertTrue(session.sentControlMessages.any { it is ControlMessage.StopFeature && it.feature == KeyboardFeature.ID })
     }
 }

@@ -188,11 +188,15 @@ public sealed class FeatureOrchestratorTests
         var mic = new FakeFeature(MicFeature.FeatureId);
         var pcAudio = new FakeFeature(PcAudioFeature.FeatureId);
         var phoneAudio = new FakeFeature(PhoneAudioFeature.FeatureId);
+        var mouse = new FakeFeature(MouseFeature.FeatureId);
+        var keyboard = new FakeFeature(KeyboardFeature.FeatureId);
         var features = new Dictionary<string, FakeFeature>
         {
             [mic.Id] = mic,
             [pcAudio.Id] = pcAudio,
             [phoneAudio.Id] = phoneAudio,
+            [mouse.Id] = mouse,
+            [keyboard.Id] = keyboard,
         };
         var registry = new FeatureRegistry(features.Values, NullLogger<FeatureRegistry>.Instance);
         var orchestrator = new FeatureOrchestrator(
@@ -329,5 +333,57 @@ public sealed class FeatureOrchestratorTests
         await orchPhone.DisposeAsync();
         await pcSession.DisposeAsync();
         await phoneSession.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task OnDemandHidFeatures_StartAndStopViaRemoteControlUnder200ms()
+    {
+        var (orchestrator, features, _) = CreateOrchestrator();
+        var mouse = features[MouseFeature.FeatureId];
+        var keyboard = features[KeyboardFeature.FeatureId];
+        var session = new FakeSession();
+
+        await orchestrator.OnSessionConnectedAsync(session);
+        Assert.Equal(FeatureStatus.Off, mouse.State.Status);
+        Assert.Equal(FeatureStatus.Off, keyboard.State.Status);
+        Assert.Equal(0, mouse.StartCount);
+        Assert.Equal(0, keyboard.StartCount);
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        await session.PushIncomingControlAsync(new ControlMessage.StartFeature(MouseFeature.FeatureId, new System.Text.Json.Nodes.JsonObject()));
+        var deadline = DateTime.UtcNow.AddMilliseconds(200);
+        while (mouse.State.Status != FeatureStatus.Active && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(5);
+        }
+        sw.Stop();
+        Assert.Equal(FeatureStatus.Active, mouse.State.Status);
+        Assert.True(sw.ElapsedMilliseconds < 200, $"Expected <200ms start, got {sw.ElapsedMilliseconds}ms");
+
+        await session.PushIncomingControlAsync(new ControlMessage.StopFeature(MouseFeature.FeatureId));
+        deadline = DateTime.UtcNow.AddMilliseconds(200);
+        while (mouse.State.Status != FeatureStatus.Off && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(5);
+        }
+        Assert.Equal(FeatureStatus.Off, mouse.State.Status);
+
+        await session.PushIncomingControlAsync(new ControlMessage.StartFeature(KeyboardFeature.FeatureId, new System.Text.Json.Nodes.JsonObject()));
+        deadline = DateTime.UtcNow.AddMilliseconds(200);
+        while (keyboard.State.Status != FeatureStatus.Active && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(5);
+        }
+        Assert.Equal(FeatureStatus.Active, keyboard.State.Status);
+
+        await session.PushIncomingControlAsync(new ControlMessage.StopFeature(KeyboardFeature.FeatureId));
+        deadline = DateTime.UtcNow.AddMilliseconds(200);
+        while (keyboard.State.Status != FeatureStatus.Off && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(5);
+        }
+        Assert.Equal(FeatureStatus.Off, keyboard.State.Status);
+
+        await orchestrator.DisposeAsync();
     }
 }

@@ -423,7 +423,7 @@ public sealed class LogForm : Form
     {
         var local = _orchestrator.LocalStates;
         var remote = _orchestrator.RemoteStates;
-        var parts = FeatureOrchestrator.ManagedFeatures.Select(id =>
+        var parts = FeatureOrchestrator.ReportedFeatures.Select(id =>
         {
             var l = local.GetValueOrDefault(id, FeatureState.Off);
             var r = remote.GetValueOrDefault(id, FeatureState.Off);

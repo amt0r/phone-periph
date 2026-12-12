@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging;
 using PhonePeriph.Agent.Audio;
 using PhonePeriph.Agent.Config;
 using PhonePeriph.Agent.Features;
+using PhonePeriph.Agent.Input;
 using PhonePeriph.Agent.Logging;
 using PhonePeriph.Agent.Session;
 using PhonePeriph.Agent.SystemIntegration;
@@ -80,6 +81,10 @@ internal static class Program
         services.AddSingleton<IFeature>(sp => sp.GetRequiredService<PcAudioFeature>());
         services.AddSingleton<PhoneAudioFeature>();
         services.AddSingleton<IFeature>(sp => sp.GetRequiredService<PhoneAudioFeature>());
+        services.AddSingleton<IInputInjector, Win32InputInjector>();
+        services.AddSingleton<IForegroundElevationChecker, ForegroundElevationChecker>();
+        services.AddSingleton<IFeature, MouseFeature>();
+        services.AddSingleton<IFeature, KeyboardFeature>();
         services.AddSingleton<IFeature, EchoFeature>();
         services.AddSingleton<IFeatureRegistry, FeatureRegistry>();
         services.AddSingleton<FeatureOrchestrator>();

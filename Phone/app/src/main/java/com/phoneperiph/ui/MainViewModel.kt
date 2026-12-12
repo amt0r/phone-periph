@@ -11,9 +11,16 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.phoneperiph.data.LinkConfigRepository
 import com.phoneperiph.data.LogBuffer
+import com.phoneperiph.feature.AirMouseDebugState
+import com.phoneperiph.feature.AxisMapping
 import com.phoneperiph.feature.FeatureOrchestrator
 import com.phoneperiph.feature.FeatureState
+import com.phoneperiph.feature.KeyboardFeature
+import com.phoneperiph.feature.KeyboardModifier
+import com.phoneperiph.feature.KeyboardTxStats
 import com.phoneperiph.feature.MicAudioSource
+import com.phoneperiph.feature.ModifierState
+import com.phoneperiph.feature.MouseFeature
 import com.phoneperiph.feature.UserActionReason
 import com.phoneperiph.protocol.SettingsDocument
 import com.phoneperiph.service.LinkService
@@ -56,8 +63,15 @@ class MainViewModel @Inject constructor(
     private val repository: LinkConfigRepository,
     private val logBuffer: LogBuffer,
     private val serviceStatusHolder: LinkServiceStatusHolder,
-    private val featureOrchestrator: FeatureOrchestrator
+    private val featureOrchestrator: FeatureOrchestrator,
+    private val mouseFeature: MouseFeature,
+    private val keyboardFeature: KeyboardFeature
 ) : ViewModel() {
+
+    val mouseDebugState: StateFlow<AirMouseDebugState> = mouseFeature.debugState
+    val keyboardModifiers: StateFlow<ModifierState> = keyboardFeature.modifiers
+    val keyboardTxStats: StateFlow<KeyboardTxStats> = keyboardFeature.txStats
+    val onDemandStartLatencyMs: StateFlow<Map<String, Double>> = featureOrchestrator.onDemandStartLatencyMs
 
     private val hostInput = MutableStateFlow("")
     private val secretInput = MutableStateFlow("")
@@ -211,6 +225,51 @@ class MainViewModel @Inject constructor(
             featureOrchestrator.setMouseDeadzone(deadzone)
         }
     }
+
+    fun onMouseScreenStart() {
+        logBuffer.i(TAG, "AirMouseScreen entered (onStart)")
+        viewModelScope.launch {
+            featureOrchestrator.onScreenFeatureStarted(MouseFeature.ID)
+        }
+    }
+
+    fun onMouseScreenStop() {
+        logBuffer.i(TAG, "AirMouseScreen exited (onStop)")
+        viewModelScope.launch {
+            featureOrchestrator.onScreenFeatureStopped(MouseFeature.ID)
+        }
+    }
+
+    fun onKeyboardScreenStart() {
+        logBuffer.i(TAG, "KeyboardScreen entered (onStart)")
+        viewModelScope.launch {
+            featureOrchestrator.onScreenFeatureStarted(KeyboardFeature.ID)
+        }
+    }
+
+    fun onKeyboardScreenStop() {
+        logBuffer.i(TAG, "KeyboardScreen exited (onStop)")
+        viewModelScope.launch {
+            featureOrchestrator.onScreenFeatureStopped(KeyboardFeature.ID)
+        }
+    }
+
+    fun setMouseHoldToMove(pressed: Boolean) = mouseFeature.setHoldToMove(pressed)
+
+    fun setMouseButton(buttonBit: Int, pressed: Boolean) = mouseFeature.setButton(buttonBit, pressed)
+
+    fun addMouseScroll(wheelDelta: Int) = mouseFeature.addScrollDelta(wheelDelta)
+
+    fun updateMouseAxisMapping(mapping: AxisMapping) = mouseFeature.updateMapping(mapping)
+
+    fun toggleKeyboardModifier(mod: KeyboardModifier) = keyboardFeature.toggleModifier(mod)
+
+    fun onKeyboardTextDiff(previous: String, current: String): Boolean =
+        keyboardFeature.onTextDiff(previous, current)
+
+    fun onKeyboardSpecialKey(vk: Int) = keyboardFeature.onSpecialKey(vk)
+
+    fun onKeyboardBackspace(count: Int) = keyboardFeature.onBackspace(count)
 
     fun retryFeatureFromForeground(featureId: String) {
         logBuffer.i(TAG, "Retrying feature '$featureId' from foreground UI")

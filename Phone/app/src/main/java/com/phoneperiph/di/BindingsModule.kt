@@ -9,7 +9,9 @@ import com.phoneperiph.feature.DefaultFeatureRegistry
 import com.phoneperiph.feature.EchoFeature
 import com.phoneperiph.feature.Feature
 import com.phoneperiph.feature.FeatureRegistry
+import com.phoneperiph.feature.KeyboardFeature
 import com.phoneperiph.feature.MicFeature
+import com.phoneperiph.feature.MouseFeature
 import com.phoneperiph.feature.PcAudioFeature
 import com.phoneperiph.feature.PhoneAudioFeature
 import com.phoneperiph.transport.EndpointResolver
@@ -54,6 +56,16 @@ abstract class BindingsModule {
     @IntoMap
     @StringKey(PhoneAudioFeature.ID)
     abstract fun bindPhoneAudioFeature(impl: PhoneAudioFeature): Feature
+
+    @Binds
+    @IntoMap
+    @StringKey(MouseFeature.ID)
+    abstract fun bindMouseFeature(impl: MouseFeature): Feature
+
+    @Binds
+    @IntoMap
+    @StringKey(KeyboardFeature.ID)
+    abstract fun bindKeyboardFeature(impl: KeyboardFeature): Feature
 
     @Binds
     @IntoMap

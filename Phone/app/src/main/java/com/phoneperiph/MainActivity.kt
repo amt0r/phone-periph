@@ -53,14 +53,19 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.phoneperiph.feature.FeatureOrchestrator
 import com.phoneperiph.feature.FeatureState
+import com.phoneperiph.feature.KeyboardFeature
 import com.phoneperiph.feature.MicFeature
+import com.phoneperiph.feature.MouseFeature
 import com.phoneperiph.feature.PcAudioFeature
 import com.phoneperiph.feature.PhoneAudioFeature
 import com.phoneperiph.feature.UserActionReason
 import com.phoneperiph.feature.formatFeatureStateShort
+import com.phoneperiph.protocol.MouseEvent
 import com.phoneperiph.service.LinkService
 import com.phoneperiph.session.RttStats
 import com.phoneperiph.session.SessionState
+import com.phoneperiph.ui.AirMouseScreen
+import com.phoneperiph.ui.KeyboardScreen
 import com.phoneperiph.ui.MainUiState
 import com.phoneperiph.ui.MainViewModel
 import com.phoneperiph.ui.theme.PhonePeriphTheme
@@ -72,6 +77,12 @@ private data class PendingUserActionIntent(
     val featureId: String,
     val reason: UserActionReason
 )
+
+private enum class AppScreen {
+    HOME,
+    AIR_MOUSE,
+    KEYBOARD
+}
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
@@ -128,8 +139,13 @@ private fun MainScreen(
     viewModel: MainViewModel = viewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val mouseDebugState by viewModel.mouseDebugState.collectAsStateWithLifecycle()
+    val keyboardModifiers by viewModel.keyboardModifiers.collectAsStateWithLifecycle()
+    val keyboardTxStats by viewModel.keyboardTxStats.collectAsStateWithLifecycle()
+    val onDemandLatencies by viewModel.onDemandStartLatencyMs.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
+    var currentScreen by remember { mutableStateOf(AppScreen.HOME) }
     var mediaProjectionPromptInFlight by remember { mutableStateOf(false) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -198,44 +214,88 @@ private fun MainScreen(
     }
 
     Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
-        MainContent(
-            state = state,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .padding(12.dp),
-            onHostChange = viewModel::onHostChange,
-            onSecretChange = viewModel::onSecretChange,
-            onGrantPermissions = launchPermissionsPrompt,
-            onStartService = viewModel::startService,
-            onStopService = viewModel::stopService,
-            onSetFeatureEnabled = viewModel::setFeatureEnabled,
-            onToggleMicSource = viewModel::toggleMicAudioSource,
-            onMicGainChange = viewModel::setMicGain,
-            onMouseSensitivityChange = viewModel::setMouseSensitivity,
-            onMouseDeadzoneChange = viewModel::setMouseDeadzone,
-            onResolveUserAction = handleUserAction,
-            onRefreshInterfaces = viewModel::refreshNetworkInterfaces,
-            onOpenBatterySettings = {
-                val appInfoIntent = Intent(
-                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                    Uri.fromParts("package", context.packageName, null)
-                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        when (currentScreen) {
+            AppScreen.HOME -> {
+                MainContent(
+                    state = state,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .padding(12.dp),
+                    onHostChange = viewModel::onHostChange,
+                    onSecretChange = viewModel::onSecretChange,
+                    onGrantPermissions = launchPermissionsPrompt,
+                    onStartService = viewModel::startService,
+                    onStopService = viewModel::stopService,
+                    onSetFeatureEnabled = viewModel::setFeatureEnabled,
+                    onToggleMicSource = viewModel::toggleMicAudioSource,
+                    onMicGainChange = viewModel::setMicGain,
+                    onMouseSensitivityChange = viewModel::setMouseSensitivity,
+                    onMouseDeadzoneChange = viewModel::setMouseDeadzone,
+                    onOpenAirMouse = { currentScreen = AppScreen.AIR_MOUSE },
+                    onOpenKeyboard = { currentScreen = AppScreen.KEYBOARD },
+                    onResolveUserAction = handleUserAction,
+                    onRefreshInterfaces = viewModel::refreshNetworkInterfaces,
+                    onOpenBatterySettings = {
+                        val appInfoIntent = Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package", context.packageName, null)
+                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
-                val fallbackIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        val fallbackIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
-                runCatching {
-                    viewModel.logBatterySettingsAction("ACTION_APPLICATION_DETAILS_SETTINGS")
-                    context.startActivity(appInfoIntent)
-                }.recoverCatching {
-                    viewModel.logBatterySettingsAction("ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS")
-                    context.startActivity(fallbackIntent)
-                }.onFailure { err ->
-                    viewModel.logBatterySettingsError(err)
-                }
+                        runCatching {
+                            viewModel.logBatterySettingsAction("ACTION_APPLICATION_DETAILS_SETTINGS")
+                            context.startActivity(appInfoIntent)
+                        }.recoverCatching {
+                            viewModel.logBatterySettingsAction("ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS")
+                            context.startActivity(fallbackIntent)
+                        }.onFailure { err ->
+                            viewModel.logBatterySettingsError(err)
+                        }
+                    }
+                )
             }
-        )
+            AppScreen.AIR_MOUSE -> {
+                AirMouseScreen(
+                    localState = state.featureStates[MouseFeature.ID] ?: FeatureState.Off,
+                    remoteState = state.remoteFeatureStates[MouseFeature.ID] ?: FeatureState.Off,
+                    startLatencyMs = onDemandLatencies[MouseFeature.ID],
+                    rttMs = state.serviceStatus.rttStats.lastMs,
+                    debugState = mouseDebugState,
+                    onScreenStart = viewModel::onMouseScreenStart,
+                    onScreenStop = viewModel::onMouseScreenStop,
+                    onBack = { currentScreen = AppScreen.HOME },
+                    onHoldToMoveChange = viewModel::setMouseHoldToMove,
+                    onLeftButtonChange = { down -> viewModel.setMouseButton(MouseEvent.BUTTON_LEFT, down) },
+                    onRightButtonChange = { down -> viewModel.setMouseButton(MouseEvent.BUTTON_RIGHT, down) },
+                    onScrollDelta = viewModel::addMouseScroll,
+                    onMappingChange = viewModel::updateMouseAxisMapping,
+                    onSensitivityChange = viewModel::setMouseSensitivity,
+                    onDeadzoneChange = viewModel::setMouseDeadzone,
+                    modifier = Modifier.padding(innerPadding)
+                )
+            }
+            AppScreen.KEYBOARD -> {
+                KeyboardScreen(
+                    localState = state.featureStates[KeyboardFeature.ID] ?: FeatureState.Off,
+                    remoteState = state.remoteFeatureStates[KeyboardFeature.ID] ?: FeatureState.Off,
+                    startLatencyMs = onDemandLatencies[KeyboardFeature.ID],
+                    rttMs = state.serviceStatus.rttStats.lastMs,
+                    modifiers = keyboardModifiers,
+                    txStats = keyboardTxStats,
+                    onScreenStart = viewModel::onKeyboardScreenStart,
+                    onScreenStop = viewModel::onKeyboardScreenStop,
+                    onBack = { currentScreen = AppScreen.HOME },
+                    onToggleModifier = viewModel::toggleKeyboardModifier,
+                    onSpecialKey = viewModel::onKeyboardSpecialKey,
+                    onTextDiff = viewModel::onKeyboardTextDiff,
+                    onEmptyBackspace = viewModel::onKeyboardBackspace,
+                    modifier = Modifier.padding(innerPadding)
+                )
+            }
+        }
     }
 }
 
@@ -253,6 +313,8 @@ private fun MainContent(
     onMicGainChange: (Double) -> Unit,
     onMouseSensitivityChange: (Double) -> Unit,
     onMouseDeadzoneChange: (Double) -> Unit,
+    onOpenAirMouse: () -> Unit,
+    onOpenKeyboard: () -> Unit,
     onResolveUserAction: (String, UserActionReason) -> Unit,
     onRefreshInterfaces: () -> Unit,
     onOpenBatterySettings: () -> Unit
@@ -381,6 +443,25 @@ private fun MainContent(
                 remoteState = state.remoteFeatureStates[PhoneAudioFeature.ID] ?: FeatureState.Off,
                 onCheckedChange = { onSetFeatureEnabled(PhoneAudioFeature.ID, it) }
             )
+
+            // HID Screens (auto-start mouse/keyboard feature via screen lifecycle)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = onOpenAirMouse,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Air Mouse", fontSize = 13.sp)
+                }
+                Button(
+                    onClick = onOpenKeyboard,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Keyboard", fontSize = 13.sp)
+                }
+            }
 
             // Mouse numeric fields
             Row(

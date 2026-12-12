@@ -447,8 +447,14 @@ public sealed class ProtocolSession : ISession, IAsyncDisposable
                 case ControlMessage.Pong pong:
                     if (_pendingPings.TryRemove(pong.Id, out long sentTs))
                     {
-                        double rttMs = (Stopwatch.GetTimestamp() - sentTs) * 1000.0 / Stopwatch.Frequency;
-                        RttStats = _rttTracker.RecordSample(rttMs);
+                        long recvTs = Stopwatch.GetTimestamp();
+                        double sentUs = (double)sentTs * 1_000_000.0 / Stopwatch.Frequency;
+                        double recvUs = (double)recvTs * 1_000_000.0 / Stopwatch.Frequency;
+                        double rttUs = Math.Max(0.0, recvUs - sentUs);
+                        double? offsetSampleUs = frame.TimestampUs > 0
+                            ? (recvUs - rttUs / 2.0) - (double)frame.TimestampUs
+                            : null;
+                        RttStats = _rttTracker.RecordSample(rttUs / 1000.0, offsetSampleUs);
                     }
                     break;
                 case ControlMessage.Bye bye:
