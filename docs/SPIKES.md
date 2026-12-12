@@ -186,12 +186,13 @@ Validation log for real-device and OS-level assumptions on **OnePlus 11 (Android
 
 ---
 
-## Stage 8 — Shared Settings & Feature Orchestration (Host Baseline & Manual Checklist)
+## Stage 8 — Shared Settings & Feature Orchestration
 
 - **Build & Unit Test Baseline:**
   - Android: `:protocol:test`, `:app:testDebugUnitTest`, and `:app:assembleDebug` (`SettingsSyncTest` table-driven sync/merge/unknown-field tests + `FeatureOrchestratorTest`) — `BUILD SUCCESSFUL`.
   - Windows: `dotnet test windows\PcAgent.sln` (`0 Warning(s)`, `0 Error(s)`, `PhonePeriph.Protocol.Tests` `26/26` passed including `SettingsSyncTests`, `PhonePeriph.Agent.Tests` `30/30` passed including `FeatureOrchestratorTests`) and `dotnet build windows\PhonePeriph.sln` (`0 Warning(s)`, `0 Error(s)`).
-- **Pending Real-Device Validation (OnePlus 11 / Android 16 <-> Windows 11):**
-  - Measure feature toggle propagation time between PC (tray menu / `LogForm`) and Phone (`MainActivity` switches) — target `< 1 s`.
-  - Verify `mouse.sensitivity` / `mouse.deadzone` numeric sync and preservation of unknown keys in `config.json` and Room.
-  - Verify offline settings edit merge on reconnect and automatic restart of enabled features (`mic`, `pcAudio`, and `phoneAudio` when permitted/consented; `NeedsUserAction` notification + UI button when Android requires consent/foreground start).
+- **Result:** PASS *(verified on real OnePlus 11 / Android 16 <-> Windows 11)*:
+  - **Bidirectional Toggle Sync & Conflict Resolution:** PASS — toggling `mic`, `pcAudio`, and `phoneAudio` from either PC (tray menu / `LogForm`) or Phone (`MainActivity` switches) synchronizes to the peer within `< 1 s`, and conflicts resolve deterministically (`version` + lexicographical `updatedBy` tie-breaking).
+  - **Numeric Settings Sync:** PASS — `mouse.sensitivity`, `mouse.deadzone`, and `mic.gain` synchronize cleanly across both peers with unknown fields preserved.
+  - **Disconnect / Reconnect Auto-Restart:** PASS — offline settings edits merge cleanly on reconnect, and enabled features restart automatically without manual action where Android permits.
+  - **`NeedsUserAction` Notification & UI Button:** PASS — when user permission or `MediaProjection` consent is required, Android raises the high-priority notification with an action button and displays the matching action button in the UI.
