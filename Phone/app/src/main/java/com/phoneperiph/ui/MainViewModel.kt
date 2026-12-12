@@ -212,6 +212,10 @@ class MainViewModel @Inject constructor(
         }
     }
 
+    fun logMediaProjectionBlockedNoMicPermission(trigger: String) {
+        logBuffer.w(TAG, "Skipping MediaProjection prompt ($trigger): grant RECORD_AUDIO permission first")
+    }
+
     fun onMediaProjectionConsentRequested(trigger: String) {
         logBuffer.i(TAG, "Launching MediaProjection consent dialog (trigger=$trigger)")
     }

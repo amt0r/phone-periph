@@ -518,7 +518,8 @@ public sealed class ConnectionManager
         CancellationToken ct)
     {
         var higherResolvers = _resolvers
-            .Where(r => r.Priority < currentEndpoint.Priority)
+            .Where(r => r.Priority < currentEndpoint.Priority &&
+                        !string.Equals(r.Id, LastKnownResolver.ResolverId, StringComparison.Ordinal))
             .ToList();
         if (higherResolvers.Count == 0) return null;
 

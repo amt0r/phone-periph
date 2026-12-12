@@ -176,6 +176,13 @@ class PhoneAudioFeature @Inject constructor(
                 return
             }
 
+            if (!mediaProjectionBackend.hasRecordAudioPermission()) {
+                logBuffer.w(TAG, "Cannot start PhoneAudio ($trigger): RECORD_AUDIO permission not granted")
+                transition(FeatureState.NeedsUserAction(RECORD_AUDIO_REASON))
+                sendFeatureState("needs_user_action", RECORD_AUDIO_REASON)
+                return
+            }
+
             if (!mediaProjectionBackend.hasActiveProjection()) {
                 logBuffer.w(TAG, "Cannot start PhoneAudio ($trigger): no active MediaProjection -> NeedsUserAction(MEDIA_PROJECTION_CONSENT)")
                 transition(FeatureState.NeedsUserAction(MediaProjectionCaptureBackend.CONSENT_REASON))
@@ -188,9 +195,8 @@ class PhoneAudioFeature @Inject constructor(
             if (!backend.isAvailable()) {
                 val msg = "RECORD_AUDIO permission or MediaProjection missing"
                 logBuffer.w(TAG, "Cannot start PhoneAudio ($trigger): $msg")
-                transition(FeatureState.NeedsUserAction(MediaProjectionCaptureBackend.CONSENT_REASON))
-                sendFeatureState("needs_user_action", MediaProjectionCaptureBackend.CONSENT_REASON)
-                _consentRequests.tryEmit(trigger)
+                transition(FeatureState.NeedsUserAction(RECORD_AUDIO_REASON))
+                sendFeatureState("needs_user_action", RECORD_AUDIO_REASON)
                 return
             }
 
@@ -338,6 +344,7 @@ class PhoneAudioFeature @Inject constructor(
         const val ID = "phoneAudio"
         const val DEFAULT_SAMPLE_RATE = 48_000
         const val DEFAULT_CHANNELS = 2
+        const val RECORD_AUDIO_REASON = "RECORD_AUDIO_PERMISSION"
         private const val TAG = "PhoneAudioFeature"
     }
 }

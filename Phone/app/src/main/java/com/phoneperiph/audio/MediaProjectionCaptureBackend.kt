@@ -52,10 +52,12 @@ class MediaProjectionCaptureBackend @Inject constructor(
 
     fun hasActiveProjection(): Boolean = activeProjection != null
 
-    override fun isAvailable(): Boolean =
-        activeProjection != null &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+    fun hasRecordAudioPermission(): Boolean =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
+
+    override fun isAvailable(): Boolean =
+        activeProjection != null && hasRecordAudioPermission()
 
     /**
      * Acquires the [MediaProjection] from [resultCode] + [data] AFTER the foreground service has

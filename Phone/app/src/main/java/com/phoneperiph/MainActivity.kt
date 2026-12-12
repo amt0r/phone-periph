@@ -34,6 +34,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -94,6 +95,8 @@ private fun MainScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
+    var mediaProjectionPromptInFlight by remember { mutableStateOf(false) }
+
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
@@ -103,19 +106,36 @@ private fun MainScreen(
     val mediaProjectionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
+        mediaProjectionPromptInFlight = false
         viewModel.onMediaProjectionConsentResult(result.resultCode, result.data)
     }
 
     val launchMediaProjectionConsent: (String) -> Unit = { trigger ->
-        viewModel.onMediaProjectionConsentRequested(trigger)
-        val mgr = context.getSystemService(MediaProjectionManager::class.java)
-        if (mgr != null) {
-            val captureIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                mgr.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
-            } else {
-                mgr.createScreenCaptureIntent()
+        if (!state.permissionSummary.recordAudioGranted) {
+            viewModel.logMediaProjectionBlockedNoMicPermission(trigger)
+            if (trigger == "activity_button" || trigger == "notification_action") {
+                val perms = buildList {
+                    add(Manifest.permission.RECORD_AUDIO)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        add(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                }.toTypedArray()
+                permissionLauncher.launch(perms)
             }
-            mediaProjectionLauncher.launch(captureIntent)
+        } else if (!mediaProjectionPromptInFlight) {
+            mediaProjectionPromptInFlight = true
+            viewModel.onMediaProjectionConsentRequested(trigger)
+            val mgr = context.getSystemService(MediaProjectionManager::class.java)
+            if (mgr != null) {
+                val captureIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    mgr.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+                } else {
+                    mgr.createScreenCaptureIntent()
+                }
+                mediaProjectionLauncher.launch(captureIntent)
+            } else {
+                mediaProjectionPromptInFlight = false
+            }
         }
     }
 
