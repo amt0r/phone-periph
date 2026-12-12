@@ -1,0 +1,41 @@
+{
+  "udpKdfDomain": "phoneperiph-udp-v2",
+  "secretBase64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+  "nonceABase64": "EBESExQVFhcYGRobHB0eHw==",
+  "nonceBBase64": "ICEiIyQlJicoKSorLC0uLw==",
+  "deviceIdA": "phone-op11-01",
+  "deviceIdB": "pc-win11-01",
+  "expectedKeyAtoBHex": "c07f52fd7e3c40c99fe7447c956d3122953e896281dc31d7320a8eb37dc06ef7",
+  "expectedKeyBtoAHex": "fef922501dece70a607537ea7fe402993b7c4817b784fced34f34305b63aeacc",
+  "expectedSessionTagHex": "d9071a10",
+  "udpVector": {
+    "seq": 42,
+    "frameChannel": 4,
+    "frameKind": 0,
+    "frameFlags": 0,
+    "frameTimestampUs": 1000000,
+    "framePayloadHex": "01020304050607",
+    "expectedFrameHex": "070000000400000040420f000000000001020304050607",
+    "expectedDatagramHex": "d9071a102a00000000000000c69d3df5745c1eec10a386d9925c1241279b57b2a95e1b0f4a7c52a2a85587e889e83fe1aaae7e"
+  },
+  "udpOfferJson": "{\"t\":\"UdpOffer\",\"port\":47802}",
+  "udpOfferPort": 47802,
+  "pairing": {
+    "version": 2,
+    "deviceId": "pc-win11-01",
+    "deviceName": "Workstation",
+    "host": "192.168.0.10",
+    "port": 47801,
+    "secretBase64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+    "fingerprint": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "hosts": ["192.168.0.10", "10.245.127.42"],
+    "expectedUri": "phoneperiph://pair?v=2&id=pc-win11-01&name=Workstation&host=192.168.0.10&port=47801&secret=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8%3D&fp=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef&hosts=192.168.0.10%2C10.245.127.42"
+  },
+  "usbWake": {
+    "deviceId": "pc-win11-01",
+    "host": "10.245.127.42",
+    "port": 47801,
+    "ts": 1733970000,
+    "expectedPacketHex": "505057324e007b226465766963654964223a2270632d77696e31312d3031222c22686f7374223a2231302e3234352e3132372e3432222c22706f7274223a34373830312c227473223a313733333937303030307d4f08c89dd784b851cde906d59e9efef11dacd5ea6362ff932f4e51c8f098456c"
+  }
+}

@@ -4,9 +4,12 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.os.Process
+import com.phoneperiph.audio.OpusAudioCodec
 import com.phoneperiph.audio.PcAudioJitterBuffer
+import com.phoneperiph.audio.Pcm16AudioCodec
 import com.phoneperiph.data.LogBuffer
 import com.phoneperiph.protocol.Channels
+import com.phoneperiph.protocol.FrameKinds
 import com.phoneperiph.protocol.ProtocolConstants
 import com.phoneperiph.session.Session
 import kotlinx.coroutines.CancellationException
@@ -22,7 +25,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.max
@@ -58,6 +63,9 @@ class PcAudioFeature @Inject constructor(
     private var playbackThread: Thread? = null
     private val playbackRunning = AtomicBoolean(false)
     @Volatile private var audioTrack: AudioTrack? = null
+    @Volatile private var opusCodec: OpusAudioCodec? = null
+    private val rxWireBytesThisSec = AtomicLong(0L)
+    @Volatile private var lastCodecTag: String = Pcm16AudioCodec.CODEC_ID
 
     override suspend fun start(session: Session) {
         mutex.withLock {
@@ -89,7 +97,8 @@ class PcAudioFeature @Inject constructor(
         var lastFrameNs = 0L
         try {
             session.incomingFrames(Channels.PC_AUDIO).collect { frame ->
-                if (frame.kind != 0 || !playbackRunning.get()) return@collect
+                if (!playbackRunning.get()) return@collect
+                if (frame.kind != FrameKinds.DEFAULT && frame.kind != FrameKinds.AUDIO_OPUS) return@collect
 
                 val nowNs = System.nanoTime()
                 if (lastFrameNs > 0L) {
@@ -104,7 +113,17 @@ class PcAudioFeature @Inject constructor(
                     frame.payload.isEmpty()
                 if (isGap) {
                     jitterBuffer.enqueue(null)
+                } else if (frame.kind == FrameKinds.AUDIO_OPUS) {
+                    val codec = opusCodec ?: return@collect
+                    runCatching { codec.decodeToPcmBytes(frame.payload) }
+                        .onSuccess { pcm ->
+                            rxWireBytesThisSec.addAndGet(frame.payload.size.toLong())
+                            lastCodecTag = OpusAudioCodec.CODEC_ID
+                            jitterBuffer.enqueue(pcm)
+                        }
                 } else {
+                    rxWireBytesThisSec.addAndGet(frame.payload.size.toLong())
+                    lastCodecTag = Pcm16AudioCodec.CODEC_ID
                     jitterBuffer.enqueue(frame.payload)
                 }
             }
@@ -122,6 +141,10 @@ class PcAudioFeature @Inject constructor(
 
         transition(FeatureState.Starting)
         jitterBuffer.reset()
+        rxWireBytesThisSec.set(0L)
+        lastCodecTag = Pcm16AudioCodec.CODEC_ID
+        val codec = opusCodec ?: OpusAudioCodec.createForStereoAudio().also { opusCodec = it }
+        codec.reset()
 
         val track = try {
             createLowLatencyAudioTrack()
@@ -164,13 +187,28 @@ class PcAudioFeature @Inject constructor(
                 delay(1000L)
                 if (!playbackRunning.get()) break
                 val s = jitterBuffer.getStats()
+                val wireBytes = rxWireBytesThisSec.getAndSet(0L)
+                val kbps = wireBytes * 8.0 / 1000.0
+                val xport = if (activeSession?.isUdpActive == true) "udp" else "tcp"
                 logBuffer.i(
                     TAG,
-                    "PcAudio jitter: depth=${s.depthMs}ms (${s.depthFrames}f) " +
-                        "rx=${s.framesReceived} played=${s.framesPlayed} " +
-                        "underruns=${s.underruns} drops=${s.droppedFrames} " +
-                        "(ovf=${s.overruns} drift=${s.driftDrops} rep=${s.driftRepeats}) " +
-                        "drift=${s.driftPpm}ppm"
+                    String.format(
+                        Locale.US,
+                        "PcAudio jitter (%s/%s %.1fkbps): depth=%dms (%df) rx=%d played=%d underruns=%d drops=%d (ovf=%d drift=%d rep=%d) drift=%dppm",
+                        lastCodecTag,
+                        xport,
+                        kbps,
+                        s.depthMs,
+                        s.depthFrames,
+                        s.framesReceived,
+                        s.framesPlayed,
+                        s.underruns,
+                        s.droppedFrames,
+                        s.overruns,
+                        s.driftDrops,
+                        s.driftRepeats,
+                        s.driftPpm
+                    )
                 )
             }
         }

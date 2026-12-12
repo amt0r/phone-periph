@@ -46,6 +46,7 @@ Target devices: **OnePlus 11 (Android 16, compileSdk/targetSdk 36)** and **Windo
 - **Stage 7 — Automatic Endpoint Discovery & Transport Switching** *(done)*: Windows `IEndpointResolver` chain (`UsbTetherResolver` -> `LastKnownResolver` -> `MdnsResolver` via `Zeroconf`), staggered parallel racing (USB immediate, others +500 ms), first-auth-wins, `NetworkChange` monitoring, seamless higher-priority migration without dropping active audio features, and Android `NsdManager` (`_phoneperiph._tcp`) + `ConnectivityManager.NetworkCallback` transport logging.
 - **Stage 8 — Shared Settings & Feature Orchestration** *(done)*: Synchronized `SettingsDocument` (`version` + `updatedBy` tie-breaking, unknown-field preservation), centralized `FeatureOrchestrator` (`desired = enabled && connected`), tray menu feature toggles, and high-priority `NeedsUserAction` notifications.
 - **Stage 9 — Air Mouse & Keyboard** *(done)*: Gyroscope air mouse (`MouseFeature`, `AirMouseScreen`, 8 ms coalescing, configurable axis mapping + debug panel, `HIGH_SAMPLING_RATE_SENSORS`), live diff `KeyboardScreen` (emoji + Backspace + special keys + sticky modifiers), Windows `SendInput` + UIPI foreground elevation warning + Ping `RTT / 2` one-way delay logging, auto-started/stopped by screen lifecycle (`< 200 ms`).
+- **Stage 10 — Reverse TLS, QR Pairing, Opus & Encrypted UDP** *(done)*: Reverse connection (Phone -> PC `:47801` TLS 1.2/1.3 with SHA-256 leaf cert fingerprint pinning), QR pairing (`QRCoder` + `GmsBarcodeScanning` + Paste URI fallback), PC mDNS (`_phoneperiph-pc._tcp`) + signed USB wake beacons (`:47803`), Concentus Opus audio (`kind = 1`, 32 kbps mono mic / 96 kbps stereo audio), and `AES-256-GCM` UDP (`:47802`) for audio + mouse motion while keeping control, keyboard, and mouse button clicks (`FLAG_RELIABLE`) on TLS TCP.
 
 ## How to Run and Manual Test
 
@@ -261,3 +262,47 @@ By default Windows assigns the USB RNDIS adapter (`Ethernet 2` / `Remote NDIS ba
 5. **Test 4 — UIPI Elevated Window Note:**
    - Focus an elevated Windows window (e.g., **Task Manager** or an Administrator PowerShell window) and move the mouse or type from the phone.
    - Confirm Windows Agent logs `UIPI note: foreground window '...' (pid=...) is elevated (...); Windows UIPI blocks mouse/keyboard input into elevated windows.` while normal non-elevated windows resume working immediately.
+
+---
+
+### Stage 10 — Reverse TLS, QR Pairing, Opus & Encrypted UDP
+
+#### 1. Windows Firewall (Allow Inbound Reverse TLS & UDP Media)
+Because the PC now accepts inbound connections from the phone (`TCP 47801` for TLS and `UDP 47802` for encrypted audio/mouse), allow both ports on Private networks (Run PowerShell as Administrator once):
+```powershell
+New-NetFirewallRule -DisplayName "PhonePeriph TLS Inbound" -Direction Inbound -Protocol TCP -LocalPort 47801 -Action Allow -Profile Private
+New-NetFirewallRule -DisplayName "PhonePeriph UDP Media" -Direction Inbound -Protocol UDP -LocalPort 47802 -Action Allow -Profile Private
+```
+
+#### 2. Build, Install & Launch
+1. Build and install Android APK on OnePlus 11:
+   ```powershell
+   $env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
+   cd Phone
+   .\gradlew.bat :protocol:test :app:testDebugUnitTest :app:assembleDebug
+   & "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" install -r app\build\outputs\apk\debug\app-debug.apk
+   ```
+2. Run Windows Agent:
+   ```powershell
+   dotnet test windows\PcAgent.sln
+   dotnet run --project windows\Agent\PhonePeriph.Agent.csproj
+   ```
+
+#### 3. Manual Verification Checklist
+1. **QR Pairing & Reverse TLS Pinning:**
+   - On Windows, right-click the tray icon -> **Pair Phone (QR)...** (or click **Pair Phone (QR)** in **Show log & settings**).
+   - On OnePlus 11, open **PhonePeriph**, tap **Scan QR to Pair** (no Camera permission prompt needed via Google Code Scanner; or use **Paste URI** with the copied URI), and tap **Start service** if not already started.
+   - Confirm Phone connects **outbound** to PC (`Mode: Reverse TLS | TLS: TLSv1.3 (pin=...) | UDP: ready`), Windows tray icon turns **Green**, and Windows log shows `Phone connected via reverse tls-lan (...)` + `UDP media path READY`.
+2. **Opus Audio & Encrypted UDP Verification:**
+   - Toggle **Mic**, **PC Audio**, and **Phone Audio** on and verify:
+     - Phone logs: `Mic(MIC/tx opus/udp ~32kbps)`, `PcAudio jitter (opus/udp ~96kbps)`, `PhoneAudio(tx opus/udp ~96kbps)`.
+     - PC logs: `Mic jitter (opus/udp ~32kbps)`, `PcAudio(tx opus/udp ~96kbps)`, `PhoneAudio(rx opus/udp ~96kbps)`.
+3. **Encrypted UDP Air Mouse & Reliable Keyboard/Clicks:**
+   - Open **Air Mouse**: verify PC logs `Mouse(rx udp): pps<=125 ...` while moving, and verify clicks/drag (`FLAG_RELIABLE` on TLS TCP) never drop.
+   - Open **Keyboard**: type text/emoji and confirm keyboard stays strictly on TLS TCP (`Keyboard(rx)`).
+4. **Reverse Reconnect & USB Migration:**
+   - Toggle Wi-Fi off/on or restart `PhonePeriph.Agent.exe` -> Phone automatically reconnects to PC over Reverse TLS.
+   - Plug in USB cable with **USB tethering** enabled -> PC sends signed `UsbWakePacket` (`:47803`), Phone migrates to `tls-usb` seamlessly without dropping active audio, and Windows logs `Reverse TLS handover: tls-lan(...) -> tls-usb(...)`.
+5. **Security Pin Rejection (Negative Test):**
+   - Delete `%AppData%\PhonePeriph\pc-cert.pfx` and restart `PhonePeriph.Agent.exe` (regenerates a new ECDSA cert without re-scanning QR).
+   - Confirm Phone refuses to connect (`TLS certificate pin mismatch`) and never falls back to plaintext until you re-scan the new QR code.

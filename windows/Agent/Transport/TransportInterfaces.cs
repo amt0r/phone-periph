@@ -35,6 +35,9 @@ public interface ITransport
 {
     string Id { get; }
     TransportState State { get; }
+    string? RemoteIp => null;
+    string? LocalIp => null;
+    string? TlsProtocol => null;
     event Action<TransportState>? StateChanged;
 
     Task OpenAsync(Endpoint endpoint, CancellationToken ct = default);

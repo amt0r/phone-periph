@@ -38,9 +38,12 @@ public sealed class PhoneAudioFeature : IFeature
     private Task? _rxTask;
     private Task? _pumpTask;
     private Task? _statsTask;
+    private OpusAudioCodec? _opusCodec;
     private volatile bool _streamActive;
     private volatile bool _sinkOpened;
     private double _lastInputDbfs = AudioLevelMeter.MinDbfs;
+    private long _rxWireBytesThisSec;
+    private string _lastCodecTag = Pcm16AudioCodec.CodecId;
 
     [DllImport("winmm.dll", ExactSpelling = true)]
     private static extern uint timeBeginPeriod(uint periodMs);
@@ -77,14 +80,18 @@ public sealed class PhoneAudioFeature : IFeature
         _jitterBuffer.Reset();
         _sinkOpened = false;
         Volatile.Write(ref _lastInputDbfs, AudioLevelMeter.MinDbfs);
+        Interlocked.Exchange(ref _rxWireBytesThisSec, 0);
+        _lastCodecTag = Pcm16AudioCodec.CodecId;
 
         await _pcAudioFeature.SetExcludeSelfProcessAsync(true, ct).ConfigureAwait(false);
 
         var runCts = new CancellationTokenSource();
         var sessionRxCts = new CancellationTokenSource();
+        var opusCodec = OpusAudioCodec.CreateForStereoAudio();
         lock (_gate)
         {
             _session = session;
+            _opusCodec = opusCodec;
             _runCts = runCts;
             _sessionRxCts = sessionRxCts;
         }
@@ -149,6 +156,7 @@ public sealed class PhoneAudioFeature : IFeature
         Task? rxTask;
         Task? pumpTask;
         Task? statsTask;
+        OpusAudioCodec? opusCodec;
 
         lock (_gate)
         {
@@ -157,6 +165,7 @@ public sealed class PhoneAudioFeature : IFeature
             rxTask = _rxTask;
             pumpTask = _pumpTask;
             statsTask = _statsTask;
+            opusCodec = _opusCodec;
 
             _runCts = null;
             _sessionRxCts = null;
@@ -164,6 +173,7 @@ public sealed class PhoneAudioFeature : IFeature
             _pumpTask = null;
             _statsTask = null;
             _session = null;
+            _opusCodec = null;
         }
 
         _streamActive = false;
@@ -185,6 +195,7 @@ public sealed class PhoneAudioFeature : IFeature
             try { await _renderSink.CloseAsync(ct).ConfigureAwait(false); } catch { /* ignore */ }
             _sinkOpened = false;
         }
+        opusCodec?.Dispose();
 
         _jitterBuffer.Reset();
         if (State.Status != FeatureStatus.Off)
@@ -224,8 +235,28 @@ public sealed class PhoneAudioFeature : IFeature
                     _jitterBuffer.Enqueue(ReadOnlySpan<byte>.Empty);
                     Volatile.Write(ref _lastInputDbfs, AudioLevelMeter.MinDbfs);
                 }
-                else
+                else if (frame.Kind == FrameKinds.AudioOpus)
                 {
+                    var codec = _opusCodec;
+                    if (codec is null) continue;
+                    try
+                    {
+                        byte[] pcm = codec.DecodeToPcmBytes(frame.Payload);
+                        Interlocked.Add(ref _rxWireBytesThisSec, frame.Payload.Length);
+                        _lastCodecTag = OpusAudioCodec.CodecId;
+                        var (_, dbfs) = AudioLevelMeter.ComputeRmsDbfs(pcm);
+                        Volatile.Write(ref _lastInputDbfs, dbfs);
+                        _jitterBuffer.Enqueue(pcm);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogDebug("Opus decode failed on PhoneAudio: {Message}", ex.Message);
+                    }
+                }
+                else if (frame.Kind == FrameKinds.Default)
+                {
+                    Interlocked.Add(ref _rxWireBytesThisSec, frame.Payload.Length);
+                    _lastCodecTag = Pcm16AudioCodec.CodecId;
                     var (_, dbfs) = AudioLevelMeter.ComputeRmsDbfs(frame.Payload);
                     Volatile.Write(ref _lastInputDbfs, dbfs);
                     _jitterBuffer.Enqueue(frame.Payload);
@@ -280,9 +311,17 @@ public sealed class PhoneAudioFeature : IFeature
                 var stats = _jitterBuffer.GetStats();
                 double dbfs = Volatile.Read(ref _lastInputDbfs);
                 string bar = AudioLevelMeter.FormatBar(dbfs);
+                long wireBytes = Interlocked.Exchange(ref _rxWireBytesThisSec, 0);
+                double kbps = wireBytes * 8.0 / 1000.0;
+                ISession? session;
+                lock (_gate) session = _session;
+                string xport = session?.IsUdpActive == true ? "udp" : "tcp";
 
                 _logger.LogInformation(
-                    "PhoneAudio(rx): depth={DepthMs}ms ({DepthFrames}f) rx={Rx} played={Played} underruns={Underruns} overruns={Overruns} dropped={Dropped} device='{Device}' rms={Dbfs:F1}dBFS {Bar}",
+                    "PhoneAudio(rx {Codec}/{Xport} {Kbps:F1}kbps): depth={DepthMs}ms ({DepthFrames}f) rx={Rx} played={Played} underruns={Underruns} overruns={Overruns} dropped={Dropped} device='{Device}' rms={Dbfs:F1}dBFS {Bar}",
+                    _lastCodecTag,
+                    xport,
+                    kbps,
                     stats.DepthMs,
                     stats.DepthFrames,
                     stats.FramesReceived,

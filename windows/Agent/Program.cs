@@ -6,6 +6,7 @@ using PhonePeriph.Agent.Config;
 using PhonePeriph.Agent.Features;
 using PhonePeriph.Agent.Input;
 using PhonePeriph.Agent.Logging;
+using PhonePeriph.Agent.Security;
 using PhonePeriph.Agent.Session;
 using PhonePeriph.Agent.SystemIntegration;
 using PhonePeriph.Agent.Transport;
@@ -61,9 +62,11 @@ internal static class Program
         services.AddSingleton<AgentConfigStore>();
         services.AddSingleton<ISettingsStore>(sp => sp.GetRequiredService<AgentConfigStore>());
         services.AddSingleton<AutostartManager>();
+        services.AddSingleton<TlsCertificateManager>();
 
         services.AddSingleton<Func<ITransport>>(_ => () => new TcpTransport());
         services.AddSingleton<INetworkChangeMonitor, SystemNetworkChangeMonitor>();
+        services.AddSingleton<PcMdnsAdvertiser>();
         services.AddSingleton<IEndpointResolver, UsbTetherResolver>();
         services.AddSingleton<IEndpointResolver, LastKnownResolver>();
         services.AddSingleton<IEndpointResolver, MdnsResolver>();
@@ -92,6 +95,7 @@ internal static class Program
 
         services.AddHostedService<AgentHostedService>();
         services.AddSingleton<LogForm>();
+        services.AddSingleton<QrPairingForm>();
         services.AddSingleton<TrayApplicationContext>();
     }
 }

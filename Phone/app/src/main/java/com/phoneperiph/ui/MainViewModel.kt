@@ -10,6 +10,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.phoneperiph.data.LinkConfigRepository
+import com.phoneperiph.data.LocalAppConfig
 import com.phoneperiph.data.LogBuffer
 import com.phoneperiph.feature.AirMouseDebugState
 import com.phoneperiph.feature.AxisMapping
@@ -22,6 +23,7 @@ import com.phoneperiph.feature.MicAudioSource
 import com.phoneperiph.feature.ModifierState
 import com.phoneperiph.feature.MouseFeature
 import com.phoneperiph.feature.UserActionReason
+import com.phoneperiph.protocol.PairingPayload
 import com.phoneperiph.protocol.SettingsDocument
 import com.phoneperiph.service.LinkService
 import com.phoneperiph.service.LinkServiceStatus
@@ -48,6 +50,8 @@ data class PermissionSummary(
 data class MainUiState(
     val host: String = "",
     val secret: String = "",
+    val pairingConfig: LocalAppConfig = LocalAppConfig(),
+    val pairingMessage: String? = null,
     val serviceStatus: LinkServiceStatus = LinkServiceStatus(),
     val featureStates: Map<String, FeatureState> = emptyMap(),
     val remoteFeatureStates: Map<String, FeatureState> = emptyMap(),
@@ -75,6 +79,7 @@ class MainViewModel @Inject constructor(
 
     private val hostInput = MutableStateFlow("")
     private val secretInput = MutableStateFlow("")
+    private val pairingMessage = MutableStateFlow<String?>(null)
     private val permissionSummary = MutableStateFlow(readPermissions())
     private val localInterfaces = MutableStateFlow(NetworkInterfaceEnumerator.listUpIpv4Interfaces())
 
@@ -83,6 +88,8 @@ class MainViewModel @Inject constructor(
     val uiState: StateFlow<MainUiState> = combine(
         hostInput,
         secretInput,
+        repository.observeLocalAppConfig(),
+        pairingMessage,
         serviceStatusHolder.status,
         featureOrchestrator.localStates,
         featureOrchestrator.remoteStates,
@@ -92,20 +99,22 @@ class MainViewModel @Inject constructor(
         logBuffer.lines
     ) { values ->
         @Suppress("UNCHECKED_CAST")
-        val status = values[2] as LinkServiceStatus
+        val status = values[4] as LinkServiceStatus
         @Suppress("UNCHECKED_CAST")
-        val fallbackIfaces = values[7] as List<LocalNetworkInterface>
+        val fallbackIfaces = values[9] as List<LocalNetworkInterface>
         @Suppress("UNCHECKED_CAST")
         MainUiState(
             host = values[0] as String,
             secret = values[1] as String,
+            pairingConfig = values[2] as LocalAppConfig,
+            pairingMessage = values[3] as String?,
             serviceStatus = status,
-            featureStates = values[3] as Map<String, FeatureState>,
-            remoteFeatureStates = values[4] as Map<String, FeatureState>,
-            settings = values[5] as SettingsDocument,
-            permissionSummary = values[6] as PermissionSummary,
+            featureStates = values[5] as Map<String, FeatureState>,
+            remoteFeatureStates = values[6] as Map<String, FeatureState>,
+            settings = values[7] as SettingsDocument,
+            permissionSummary = values[8] as PermissionSummary,
             localInterfaces = status.localInterfaces.ifEmpty { fallbackIfaces },
-            logLines = values[8] as List<String>
+            logLines = values[10] as List<String>
         )
     }.stateIn(
         scope = viewModelScope,
@@ -143,6 +152,66 @@ class MainViewModel @Inject constructor(
     fun onSecretChange(newValue: String) {
         secretInput.value = newValue
         schedulePersist()
+    }
+
+    fun onPairingUriScanned(rawUri: String) {
+        val payload = try {
+            PairingPayload.parse(rawUri)
+        } catch (t: Throwable) {
+            val msg = "Invalid QR/pairing URI: ${t.message}"
+            pairingMessage.value = msg
+            logBuffer.w(TAG, msg)
+            return
+        }
+
+        viewModelScope.launch {
+            persistJob?.cancel()
+            repository.savePairingPayload(payload)
+            hostInput.value = payload.host
+            secretInput.value = payload.secretBase64
+            pairingMessage.value = "Paired with ${payload.deviceName} (pin=${payload.normalizedFingerprint.take(12)})"
+            logBuffer.i(
+                TAG,
+                "QR pairing applied: pc='${payload.deviceName}' hosts=${payload.allCandidateHosts}:${payload.port} " +
+                    "pin=${payload.normalizedFingerprint.take(12)}..."
+            )
+            runCatching {
+                ContextCompat.startForegroundService(
+                    appContext,
+                    LinkService.createReconnectNowIntent(appContext, reason = "qr_paired")
+                )
+            }.onFailure { t ->
+                logBuffer.e(TAG, "Failed starting/signalling LinkService after pairing", t)
+            }
+        }
+    }
+
+    fun onQrScanError(detail: String) {
+        val msg = "QR scan failed: $detail"
+        pairingMessage.value = msg
+        logBuffer.w(TAG, msg)
+    }
+
+    fun onQrScanCancelled() {
+        logBuffer.i(TAG, "QR scan cancelled")
+    }
+
+    fun clearPairing() {
+        viewModelScope.launch {
+            persistJob?.cancel()
+            repository.clearPairing()
+            hostInput.value = ""
+            secretInput.value = ""
+            pairingMessage.value = "Pairing cleared"
+            if (serviceStatusHolder.status.value.running) {
+                runCatching {
+                    ContextCompat.startForegroundService(
+                        appContext,
+                        LinkService.createReconnectNowIntent(appContext, reason = "pairing_cleared")
+                    )
+                }
+            }
+        }
     }
 
     fun refreshPermissions(logResult: Boolean = false) {

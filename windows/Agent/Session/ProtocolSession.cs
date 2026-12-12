@@ -20,8 +20,7 @@ public enum SessionRole
 /// </summary>
 public sealed class ProtocolSession : ISession, IAsyncDisposable
 {
-    public static readonly IReadOnlyList<string> DefaultCaps =
-        ["mic", "pcAudio", "phoneAudio", "mouse", "keyboard"];
+    public static readonly IReadOnlyList<string> DefaultCaps = ProtocolConstants.DefaultV2Caps;
 
     private readonly ITransport _transport;
     private readonly SessionRole _role;
@@ -34,6 +33,9 @@ public sealed class ProtocolSession : ISession, IAsyncDisposable
     private readonly TimeSpan _pingInterval;
     private readonly TimeSpan _rttLogInterval;
     private readonly TimeSpan _readIdleTimeout;
+    private readonly bool _enableUdpMedia;
+    private readonly int _preferredUdpPort;
+    private readonly string? _peerIpOverride;
 
     private readonly Channel<Frame> _highPriorityQueue = Channel.CreateBounded<Frame>(
         new BoundedChannelOptions(256) { FullMode = BoundedChannelFullMode.Wait });
@@ -52,6 +54,9 @@ public sealed class ProtocolSession : ISession, IAsyncDisposable
     private readonly FrameDecoder _decoder = new();
     private readonly CancellationTokenSource _sessionCts = new();
 
+    private HashSet<string> _peerCaps = new(StringComparer.Ordinal);
+    private UdpMediaTransport? _udpTransport;
+    private string? _resolvedPeerIp;
     private long _nextPingId;
     private long _lastRxTicks = Stopwatch.GetTimestamp();
     private int _closed;
@@ -76,7 +81,10 @@ public sealed class ProtocolSession : ISession, IAsyncDisposable
         TimeSpan? handshakeTimeout = null,
         TimeSpan? pingInterval = null,
         TimeSpan? rttLogInterval = null,
-        TimeSpan? readIdleTimeout = null)
+        TimeSpan? readIdleTimeout = null,
+        bool enableUdpMedia = true,
+        int preferredUdpPort = ProtocolConstants.DefaultUdpMediaPort,
+        string? peerIpOverride = null)
     {
         _transport = transport ?? throw new ArgumentNullException(nameof(transport));
         _role = role;
@@ -90,9 +98,21 @@ public sealed class ProtocolSession : ISession, IAsyncDisposable
         _pingInterval = pingInterval ?? TimeSpan.FromSeconds(1);
         _rttLogInterval = rttLogInterval ?? TimeSpan.FromSeconds(5);
         _readIdleTimeout = readIdleTimeout ?? TimeSpan.FromSeconds(4);
+        _enableUdpMedia = enableUdpMedia;
+        _preferredUdpPort = preferredUdpPort;
+        _peerIpOverride = peerIpOverride;
     }
 
     public string SessionId { get; }
+
+    public IReadOnlySet<string> PeerCaps
+    {
+        get { lock (_stateGate) return _peerCaps; }
+    }
+
+    public bool IsUdpActive => _udpTransport?.IsReady == true;
+
+    public string? TlsProtocol => _transport.TlsProtocol;
 
     public SessionState State
     {
@@ -155,6 +175,21 @@ public sealed class ProtocolSession : ISession, IAsyncDisposable
     public async Task SendFrameAsync(Frame frame, CancellationToken ct = default)
     {
         if (Volatile.Read(ref _closed) != 0) return;
+
+        var udp = _udpTransport;
+        if (udp is not null &&
+            udp.IsReady &&
+            IsUdpEligibleChannel(frame.Channel) &&
+            (frame.Flags & ProtocolConstants.FlagReliable) == 0)
+        {
+            byte[] encoded = FrameCodec.Encode(frame);
+            if (encoded.Length <= ProtocolConstants.MaxUdpFrameBytes &&
+                await udp.SendEncodedFrameAsync(encoded, ct).ConfigureAwait(false))
+            {
+                return;
+            }
+        }
+
         var target = IsHighPriorityChannel(frame.Channel) ? _highPriorityQueue : _normalPriorityQueue;
         try
         {
@@ -249,6 +284,12 @@ public sealed class ProtocolSession : ISession, IAsyncDisposable
         }
 
         _sessionCts.Cancel();
+        var udp = _udpTransport;
+        _udpTransport = null;
+        if (udp is not null)
+        {
+            try { await udp.DisposeAsync().ConfigureAwait(false); } catch { /* ignore */ }
+        }
         try
         {
             await _transport.CloseAsync(CancellationToken.None).ConfigureAwait(false);
@@ -299,7 +340,7 @@ public sealed class ProtocolSession : ISession, IAsyncDisposable
             throw;
         }
 
-        AuthHelper.NegotiateVersion(ProtocolConstants.ProtocolVersion, peerHello.V);
+        int negotiatedVersion = AuthHelper.NegotiateVersion(ProtocolConstants.ProtocolVersion, peerHello.V);
 
         (byte[] nonceA, string deviceIdA, byte[] nonceB, string deviceIdB) = _role == SessionRole.Initiator
             ? (localNonce, _localDeviceId, peerNonce, peerHello.DeviceId)
@@ -319,14 +360,54 @@ public sealed class ProtocolSession : ISession, IAsyncDisposable
         await SendControlAsync(ControlMessage.AuthOk.Instance, ct).ConfigureAwait(false);
         await AwaitHandshakeMessageAsync<ControlMessage.AuthOk>("AuthOk", ct).ConfigureAwait(false);
 
+        lock (_stateGate)
+        {
+            _peerCaps = new HashSet<string>(peerHello.Caps, StringComparer.Ordinal);
+        }
         State = SessionState.Authenticated(peerHello.DeviceId, peerHello.DeviceName);
         _postAuthReady.TrySetResult();
-        _logger.LogInformation("Session {SessionId} authenticated peer={PeerName} ({PeerId})",
-            SessionId, peerHello.DeviceName, peerHello.DeviceId);
+        _logger.LogInformation("Session {SessionId} authenticated peer={PeerName} ({PeerId}) tls={Tls} caps=[{Caps}]",
+            SessionId, peerHello.DeviceName, peerHello.DeviceId, TlsProtocol ?? "none", string.Join(",", peerHello.Caps));
+
+        await TryStartUdpMediaAsync(negotiatedVersion, nonceA, nonceB, deviceIdA, deviceIdB, ct).ConfigureAwait(false);
 
         _pingTask = Task.Run(() => PingLoopAsync(_sessionCts.Token), CancellationToken.None);
         _rttLogTask = Task.Run(() => RttLogLoopAsync(_sessionCts.Token), CancellationToken.None);
     }
+
+    private async Task TryStartUdpMediaAsync(
+        int negotiatedVersion,
+        byte[] nonceA,
+        byte[] nonceB,
+        string deviceIdA,
+        string deviceIdB,
+        CancellationToken ct)
+    {
+        if (!_enableUdpMedia || negotiatedVersion < 2 || !PeerCaps.Contains("udp")) return;
+        string? peerIp = !string.IsNullOrWhiteSpace(_peerIpOverride) ? _peerIpOverride : _transport.RemoteIp;
+        if (string.IsNullOrWhiteSpace(peerIp)) return;
+
+        _resolvedPeerIp = peerIp;
+        var keys = AuthHelper.DeriveUdpKeys(_secretBytes, nonceA, nonceB, deviceIdA, deviceIdB);
+        (byte[] sendKey, byte[] recvKey) = _role == SessionRole.Initiator
+            ? (keys.KeyAtoB, keys.KeyBtoA)
+            : (keys.KeyBtoA, keys.KeyAtoB);
+
+        var udp = new UdpMediaTransport(
+            sendKey: sendKey,
+            recvKey: recvKey,
+            sessionTag: keys.SessionTag,
+            preferredPort: _preferredUdpPort,
+            onFrameReceived: HandleIncomingUdpFrameAsync,
+            logger: _loggerFactoryOrNullLogger());
+        udp.Start();
+        _udpTransport = udp;
+
+        _logger.LogInformation("Advertising UdpOffer(port={Port}) to peer {PeerIp}", udp.LocalPort, peerIp);
+        await SendControlAsync(new ControlMessage.UdpOffer(udp.LocalPort), ct).ConfigureAwait(false);
+    }
+
+    private ILogger _loggerFactoryOrNullLogger() => _logger;
 
     private async Task<T> AwaitHandshakeMessageAsync<T>(string expected, CancellationToken ct) where T : ControlMessage
     {
@@ -457,6 +538,12 @@ public sealed class ProtocolSession : ISession, IAsyncDisposable
                         RttStats = _rttTracker.RecordSample(rttUs / 1000.0, offsetSampleUs);
                     }
                     break;
+                case ControlMessage.UdpOffer udpOffer:
+                    if (_udpTransport is not null && !string.IsNullOrWhiteSpace(_resolvedPeerIp))
+                    {
+                        _udpTransport.SetRemoteEndpoint(_resolvedPeerIp, udpOffer.Port);
+                    }
+                    break;
                 case ControlMessage.Bye bye:
                     _logger.LogInformation("Received Bye from peer: {Reason}", bye.Reason);
                     await CloseAsync($"peer_bye:{bye.Reason}", CancellationToken.None).ConfigureAwait(false);
@@ -474,6 +561,22 @@ public sealed class ProtocolSession : ISession, IAsyncDisposable
             }
             DispatchToSubscribers(frame);
         }
+    }
+
+    private Task HandleIncomingUdpFrameAsync(Frame frame)
+    {
+        if (Volatile.Read(ref _closed) != 0 || State.Status != SessionStatus.Authenticated)
+        {
+            return Task.CompletedTask;
+        }
+        // Control and Keyboard frames are strictly restricted to authenticated TLS TCP.
+        if (!IsUdpEligibleChannel(frame.Channel))
+        {
+            return Task.CompletedTask;
+        }
+        Interlocked.Exchange(ref _lastRxTicks, Stopwatch.GetTimestamp());
+        DispatchToSubscribers(frame);
+        return Task.CompletedTask;
     }
 
     private void DispatchToSubscribers(Frame frame)
@@ -591,11 +694,22 @@ public sealed class ProtocolSession : ISession, IAsyncDisposable
             {
                 await Task.Delay(_rttLogInterval, ct).ConfigureAwait(false);
                 var s = RttStats;
+                var udp = _udpTransport;
                 if (s.SampleCount60s > 0)
                 {
-                    _logger.LogInformation(
-                        "RTT(60s n={Count}): last={Last:F2}ms ewma={Ewma:F2}ms p50={P50:F2}ms p95={P95:F2}ms",
-                        s.SampleCount60s, s.LastMs ?? 0, s.EwmaMs ?? 0, s.P50Ms ?? 0, s.P95Ms ?? 0);
+                    if (udp is not null)
+                    {
+                        _logger.LogInformation(
+                            "RTT(60s n={Count}): last={Last:F2}ms ewma={Ewma:F2}ms p50={P50:F2}ms p95={P95:F2}ms | UDP(ready={Ready} tx={Tx} rx={Rx} drop={Drop})",
+                            s.SampleCount60s, s.LastMs ?? 0, s.EwmaMs ?? 0, s.P50Ms ?? 0, s.P95Ms ?? 0,
+                            udp.IsReady, udp.TxPackets, udp.RxPackets, udp.DroppedPackets);
+                    }
+                    else
+                    {
+                        _logger.LogInformation(
+                            "RTT(60s n={Count}): last={Last:F2}ms ewma={Ewma:F2}ms p50={P50:F2}ms p95={P95:F2}ms",
+                            s.SampleCount60s, s.LastMs ?? 0, s.EwmaMs ?? 0, s.P50Ms ?? 0, s.P95Ms ?? 0);
+                    }
                 }
             }
         }
@@ -619,4 +733,7 @@ public sealed class ProtocolSession : ISession, IAsyncDisposable
 
     public static bool IsHighPriorityChannel(byte channel) =>
         channel is Channels.Control or Channels.Mouse or Channels.Keyboard;
+
+    public static bool IsUdpEligibleChannel(byte channel) =>
+        channel is Channels.Mic or Channels.PcAudio or Channels.PhoneAudio or Channels.Mouse;
 }

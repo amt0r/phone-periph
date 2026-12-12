@@ -22,6 +22,7 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly ConnectionManager _connectionManager;
     private readonly FeatureOrchestrator _orchestrator;
     private readonly LogForm _logForm;
+    private readonly QrPairingForm _qrPairingForm;
     private readonly ILogger<TrayApplicationContext> _logger;
     private readonly SynchronizationContext? _uiSyncContext;
 
@@ -43,6 +44,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         ConnectionManager connectionManager,
         FeatureOrchestrator orchestrator,
         LogForm logForm,
+        QrPairingForm qrPairingForm,
         ILogger<TrayApplicationContext> logger)
     {
         _paths = paths;
@@ -51,6 +53,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _connectionManager = connectionManager;
         _orchestrator = orchestrator;
         _logForm = logForm;
+        _qrPairingForm = qrPairingForm;
         _logger = logger;
         _uiSyncContext = SynchronizationContext.Current;
 
@@ -64,6 +67,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         };
 
         var showLogItem = new ToolStripMenuItem("Show log & settings", null, (_, _) => ShowLogWindow());
+        var pairQrItem = new ToolStripMenuItem("Pair Phone (QR)...", null, (_, _) => ShowQrPairingWindow());
 
         _micToggleItem = new ToolStripMenuItem("Mic", null, (_, _) => ToggleFeature(MicFeature.FeatureId));
         _micStatusItem = new ToolStripMenuItem("  Local: Off | Remote: Off") { Enabled = false };
@@ -85,6 +89,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _menu.Items.AddRange(new ToolStripItem[]
         {
             showLogItem,
+            pairQrItem,
             new ToolStripSeparator(),
             _micToggleItem,
             _micStatusItem,
@@ -203,6 +208,19 @@ public sealed class TrayApplicationContext : ApplicationContext
         _logForm.Activate();
     }
 
+    private void ShowQrPairingWindow()
+    {
+        if (!_qrPairingForm.Visible)
+        {
+            _qrPairingForm.Show();
+        }
+        if (_qrPairingForm.WindowState == FormWindowState.Minimized)
+        {
+            _qrPairingForm.WindowState = FormWindowState.Normal;
+        }
+        _qrPairingForm.Activate();
+    }
+
     private void OpenConfigFolder()
     {
         try
@@ -261,6 +279,10 @@ public sealed class TrayApplicationContext : ApplicationContext
             if (!_logForm.IsDisposed)
             {
                 _logForm.Dispose();
+            }
+            if (!_qrPairingForm.IsDisposed)
+            {
+                _qrPairingForm.Dispose();
             }
         }
 

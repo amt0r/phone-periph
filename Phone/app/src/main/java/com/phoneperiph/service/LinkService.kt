@@ -35,29 +35,40 @@ import com.phoneperiph.feature.PcAudioFeature
 import com.phoneperiph.feature.PhoneAudioFeature
 import com.phoneperiph.feature.UserActionReason
 import com.phoneperiph.protocol.AuthHelper
+import com.phoneperiph.protocol.ProtocolConstants
 import com.phoneperiph.protocol.ProtocolException
 import com.phoneperiph.session.AuthRateLimiter
 import com.phoneperiph.session.ProtocolSession
 import com.phoneperiph.session.RttStats
 import com.phoneperiph.session.SessionRole
 import com.phoneperiph.session.SessionState
+import com.phoneperiph.transport.DiscoveredPcEndpoint
+import com.phoneperiph.transport.Endpoint
 import com.phoneperiph.transport.NetworkInterfaceEnumerator
 import com.phoneperiph.transport.NsdAdvertiser
+import com.phoneperiph.transport.NsdPcDiscovery
 import com.phoneperiph.transport.TcpTransport
+import com.phoneperiph.transport.TlsTcpTransport
+import com.phoneperiph.transport.Transport
+import com.phoneperiph.transport.UsbWakeListener
 import com.phoneperiph.transport.classifySessionTransport
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.net.Inet4Address
 import java.net.ServerSocket
 import java.net.SocketException
@@ -83,10 +94,15 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
     @Inject lateinit var mediaProjectionForegroundController: MediaProjectionForegroundController
     @Inject lateinit var phoneAudioFeature: PhoneAudioFeature
     @Inject lateinit var nsdAdvertiser: NsdAdvertiser
+    @Inject lateinit var nsdPcDiscovery: NsdPcDiscovery
+    @Inject lateinit var usbWakeListener: UsbWakeListener
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var heartbeatJob: Job? = null
     private var listenerJob: Job? = null
+    private var reverseConnectorJob: Job? = null
+    private var wakeCollectorJob: Job? = null
+    private var mdnsCollectorJob: Job? = null
     private var serverSocket: ServerSocket? = null
     private var started = false
     private var startedAtMs = 0L
@@ -95,9 +111,16 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
 
     private val sessionMutex = Mutex()
     private var activeSession: ProtocolSession? = null
+    private var activeSessionPriority: Int = Int.MAX_VALUE
+    private var activeSessionIsUsb: Boolean = false
     private var activeSessionLogId: Long? = null
     private var activeSessionMonitorJob: Job? = null
+    private var activeSessionClosedSignal: CompletableDeferred<Unit>? = null
     private val authRateLimiter = AuthRateLimiter()
+    private val reconnectSignal = Channel<Unit>(capacity = Channel.CONFLATED)
+    private val latestUsbWakeLock = Any()
+    @Volatile private var latestUsbWakeEndpoint: DiscoveredPcEndpoint? = null
+    @Volatile private var latestUsbWakeTimestampMs: Long = 0L
 
     private val lockGuard = Any()
     private var wifiLock: WifiManager.WifiLock? = null
@@ -155,6 +178,8 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
             refreshInterfacesStatus()
             logBuffer.i(TAG, "Network available: net=$network transport=$transport iface=$iface ipv4=$ipv4s")
             nsdAdvertiser.reregister("network_available:$transport:$iface")
+            nsdPcDiscovery.restart("network_available:$transport:$iface")
+            reconnectSignal.trySend(Unit)
         }
 
         override fun onLost(network: Network) {
@@ -168,6 +193,8 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
             refreshInterfacesStatus()
             logBuffer.i(TAG, "Network lost: net=$network transport=$prevTransport iface=$prevIface")
             nsdAdvertiser.reregister("network_lost:$prevTransport:$prevIface")
+            nsdPcDiscovery.restart("network_lost:$prevTransport:$prevIface")
+            reconnectSignal.trySend(Unit)
         }
 
         override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
@@ -279,6 +306,10 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
                     featureOrchestrator.setFeatureEnabled(PhoneAudioFeature.ID, false)
                 }
             }
+            ACTION_RECONNECT_NOW -> {
+                logBuffer.i(TAG, "Received ACTION_RECONNECT_NOW reason=$reason")
+                reconnectSignal.trySend(Unit)
+            }
         }
 
         return START_STICKY
@@ -294,12 +325,17 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
         mediaProjectionFgsActive = false
         heartbeatJob?.cancel()
         listenerJob?.cancel()
+        reverseConnectorJob?.cancel()
+        wakeCollectorJob?.cancel()
+        mdnsCollectorJob?.cancel()
         activeSessionMonitorJob?.cancel()
         runCatching { serverSocket?.close() }
         serverSocket = null
         unregisterScreenReceiver()
         unregisterNetworkMonitors()
         nsdAdvertiser.stop()
+        nsdPcDiscovery.stop()
+        usbWakeListener.stop()
         releaseLocks()
 
         val oldSession = activeSession
@@ -510,7 +546,7 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
                 running = true,
                 startReason = reason,
                 fgsType = "connectedDevice",
-                listeningPort = TcpTransport.DEFAULT_PORT,
+                listeningPort = null,
                 sessionState = SessionState.Idle,
                 localInterfaces = ifaces,
                 screenInteractive = isScreenInteractive(),
@@ -523,12 +559,8 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
             "Local IPv4 interfaces: ${ifaces.joinToString { "${it.name}=${it.ipv4Address}${if (it.isUsbTether) "(USB)" else ""}" }.ifEmpty { "none" }}"
         )
 
-        listenerJob?.cancel()
-        listenerJob = serviceScope.launch(Dispatchers.IO) {
-            runTcpListener()
-        }
-
         registerNetworkMonitors()
+        startReverseDiscoveryAndConnector()
 
         serviceScope.launch {
             val deviceId = repository.getOrCreateDeviceId()
@@ -558,6 +590,281 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
                 syncLocksWithActiveFeatures()
                 logSnapshot("HEARTBEAT")
             }
+        }
+    }
+
+    private fun startReverseDiscoveryAndConnector() {
+        nsdPcDiscovery.start()
+        usbWakeListener.start(
+            secretProvider = {
+                kotlinx.coroutines.runBlocking {
+                    val s = repository.getDefaultDevice()?.secret.orEmpty().trim()
+                    if (s.isEmpty()) null else runCatching { AuthHelper.decodeSecretBase64(s) }.getOrNull()
+                }
+            },
+            expectedPcDeviceIdProvider = {
+                kotlinx.coroutines.runBlocking {
+                    repository.getLocalAppConfig().pcDeviceId
+                }
+            }
+        )
+
+        wakeCollectorJob?.cancel()
+        wakeCollectorJob = serviceScope.launch {
+            usbWakeListener.wakeEndpoints.collect { ep ->
+                val changed = synchronized(latestUsbWakeLock) {
+                    val prev = latestUsbWakeEndpoint
+                    latestUsbWakeEndpoint = ep
+                    latestUsbWakeTimestampMs = System.currentTimeMillis()
+                    prev?.host != ep.host || prev.port != ep.port
+                }
+                if (changed) {
+                    logBuffer.i(TAG, "USB wake beacon verified: PC at ${ep.host}:${ep.port}")
+                }
+                reconnectSignal.trySend(Unit)
+            }
+        }
+
+        mdnsCollectorJob?.cancel()
+        mdnsCollectorJob = serviceScope.launch {
+            nsdPcDiscovery.endpoints.collect { list ->
+                if (list.isNotEmpty() && activeSession == null) {
+                    reconnectSignal.trySend(Unit)
+                }
+            }
+        }
+
+        reverseConnectorJob?.cancel()
+        reverseConnectorJob = serviceScope.launch(Dispatchers.IO) {
+            runReverseConnectorLoop()
+        }
+    }
+
+    private suspend fun runReverseConnectorLoop() {
+        var backoffMs = 1_000L
+        val maxBackoffMs = 5_000L
+
+        while (serviceScope.isActive) {
+            val cfg = repository.getLocalAppConfig()
+            val secretStr = repository.getDefaultDevice()?.secret.orEmpty().trim()
+            val pinnedFp = cfg.pinnedCertFingerprint.trim()
+
+            if (secretStr.isEmpty() || pinnedFp.isEmpty()) {
+                if (cfg.allowLegacyPlaintext && listenerJob?.isActive != true) {
+                    statusHolder.update {
+                        it.copy(
+                            listeningPort = TcpTransport.DEFAULT_PORT,
+                            connectionMode = "Legacy Listener",
+                            pinnedFingerprintShort = null
+                        )
+                    }
+                    listenerJob = serviceScope.launch(Dispatchers.IO) { runTcpListener() }
+                } else {
+                    statusHolder.update {
+                        it.copy(
+                            listeningPort = null,
+                            connectionMode = "Unpaired (scan QR)",
+                            pinnedFingerprintShort = null
+                        )
+                    }
+                }
+                reconnectSignal.receive()
+                continue
+            }
+
+            // Paired mode: stop legacy plaintext listener if it was running.
+            if (listenerJob?.isActive == true) {
+                listenerJob?.cancel()
+                runCatching { serverSocket?.close() }
+                serverSocket = null
+            }
+
+            val secretBytes = runCatching { AuthHelper.decodeSecretBase64(secretStr) }.getOrNull()
+            if (secretBytes == null) {
+                statusHolder.update { it.copy(connectionMode = "Invalid secret") }
+                withTimeoutOrNull(3_000L) { reconnectSignal.receive() }
+                continue
+            }
+
+            statusHolder.update {
+                it.copy(
+                    listeningPort = null,
+                    connectionMode = "Reverse TLS",
+                    pinnedFingerprintShort = pinnedFp.take(12)
+                )
+            }
+
+            val candidates = buildReverseCandidates(cfg)
+            if (candidates.isEmpty()) {
+                withTimeoutOrNull(backoffMs) { reconnectSignal.receive() }
+                backoffMs = minOf(maxBackoffMs, backoffMs * 2)
+                continue
+            }
+
+            var connectedOk = false
+            for (candidate in candidates) {
+                if (!serviceScope.isActive) break
+                val attempt = tryDialPinnedTls(candidate, pinnedFp, secretBytes)
+                if (attempt != null) {
+                    val (session, transport) = attempt
+                    backoffMs = 1_000L
+                    connectedOk = true
+                    val closedDeferred = activateSession(
+                        candidateSession = session,
+                        transport = transport,
+                        remoteIp = candidate.host,
+                        priority = candidate.priority,
+                        isUsbOverride = candidate.source == "usb-wake",
+                        labelPrefix = candidate.source
+                    )
+                    repository.saveLastSuccessfulPcHost(candidate.host)
+                    monitorConnectedReverseSession(session, closedDeferred, pinnedFp, secretBytes)
+                    break
+                }
+            }
+
+            if (!serviceScope.isActive) break
+            if (!connectedOk) {
+                withTimeoutOrNull(backoffMs) { reconnectSignal.receive() }
+                backoffMs = minOf(maxBackoffMs, backoffMs * 2)
+            }
+        }
+    }
+
+    private suspend fun monitorConnectedReverseSession(
+        session: ProtocolSession,
+        closedDeferred: CompletableDeferred<Unit>,
+        pinnedFp: String,
+        secretBytes: ByteArray,
+    ) {
+        while (serviceScope.isActive && activeSession === session && !closedDeferred.isCompleted) {
+            val wakeArrived = withTimeoutOrNull(2_000L) {
+                kotlinx.coroutines.selects.select<Boolean> {
+                    closedDeferred.onJoin { false }
+                    reconnectSignal.onReceive { true }
+                }
+            } ?: true
+
+            if (closedDeferred.isCompleted || activeSession !== session) break
+            if (!wakeArrived) continue
+
+            // Check if we can seamlessly migrate from Wi-Fi (priority > 1) to USB wake (priority == 1).
+            if (activeSessionPriority > 1) {
+                val usbEp = synchronized(latestUsbWakeLock) {
+                    val ep = latestUsbWakeEndpoint
+                    val fresh = (System.currentTimeMillis() - latestUsbWakeTimestampMs) <= 10_000L
+                    if (ep != null && fresh) ep else null
+                }
+                if (usbEp != null) {
+                    logBuffer.i(TAG, "USB wake detected while on priority=$activeSessionPriority; dialing ${usbEp.host}:${usbEp.port} for seamless TLS handover")
+                    val migrated = tryDialPinnedTls(usbEp, pinnedFp, secretBytes)
+                    if (migrated != null) {
+                        val (newSession, newTransport) = migrated
+                        val nextClosed = activateSession(
+                            candidateSession = newSession,
+                            transport = newTransport,
+                            remoteIp = usbEp.host,
+                            priority = 1,
+                            isUsbOverride = true,
+                            labelPrefix = "tls-usb"
+                        )
+                        // Continue monitoring the new USB session!
+                        monitorConnectedReverseSession(newSession, nextClosed, pinnedFp, secretBytes)
+                        return
+                    }
+                }
+            }
+        }
+    }
+
+    private fun buildReverseCandidates(cfg: com.phoneperiph.data.LocalAppConfig): List<DiscoveredPcEndpoint> {
+        val list = ArrayList<DiscoveredPcEndpoint>()
+        val seen = HashSet<String>()
+
+        val usbEp = synchronized(latestUsbWakeLock) {
+            val ep = latestUsbWakeEndpoint
+            val fresh = (System.currentTimeMillis() - latestUsbWakeTimestampMs) <= 10_000L
+            if (ep != null && fresh) ep else null
+        }
+        if (usbEp != null && seen.add("${usbEp.host}:${usbEp.port}")) {
+            list.add(usbEp)
+        }
+
+        val port = cfg.pcPort.takeIf { it in 1..65535 } ?: ProtocolConstants.DEFAULT_PC_TLS_PORT
+        val savedHosts = buildList {
+            if (cfg.host.isNotBlank()) add(cfg.host.trim())
+            for (h in cfg.pcHosts) {
+                val trimmed = h.trim()
+                if (trimmed.isNotEmpty() && trimmed !in this) add(trimmed)
+            }
+        }
+        for (h in savedHosts) {
+            if (seen.add("$h:$port")) {
+                list.add(
+                    DiscoveredPcEndpoint(
+                        host = h,
+                        port = port,
+                        deviceId = cfg.pcDeviceId.takeIf { it.isNotBlank() },
+                        serviceName = cfg.pcName.ifBlank { "PC" },
+                        source = "tls-saved",
+                        priority = 2
+                    )
+                )
+            }
+        }
+
+        for (mdnsEp in nsdPcDiscovery.endpoints.value) {
+            if (cfg.pcDeviceId.isNotBlank() &&
+                mdnsEp.deviceId != null &&
+                mdnsEp.deviceId != cfg.pcDeviceId
+            ) {
+                continue
+            }
+            if (seen.add("${mdnsEp.host}:${mdnsEp.port}")) {
+                list.add(mdnsEp)
+            }
+        }
+        return list
+    }
+
+    private suspend fun tryDialPinnedTls(
+        candidate: DiscoveredPcEndpoint,
+        pinnedFp: String,
+        secretBytes: ByteArray,
+    ): Pair<ProtocolSession, TlsTcpTransport>? {
+        val transport = TlsTcpTransport(expectedFingerprintHex = pinnedFp)
+        var session: ProtocolSession? = null
+        return try {
+            transport.open(Endpoint(candidate.host, candidate.port, TlsTcpTransport.ID))
+            val localDeviceId = repository.getOrCreateDeviceId()
+            val localDeviceName = Build.MODEL ?: "Android"
+            session = ProtocolSession(
+                transport = transport,
+                role = SessionRole.INITIATOR,
+                localDeviceId = localDeviceId,
+                localDeviceName = localDeviceName,
+                secretBytes = secretBytes,
+                log = { level, tag, msg ->
+                    when (level) {
+                        'E' -> logBuffer.e(tag, msg)
+                        'W' -> logBuffer.w(tag, msg)
+                        'D' -> logBuffer.d(tag, msg)
+                        else -> logBuffer.i(tag, msg)
+                    }
+                },
+                parentScope = serviceScope
+            )
+            if (!session.startAndAuthenticate()) {
+                runCatching { session.close("auth_failed") }
+                null
+            } else {
+                session to transport
+            }
+        } catch (t: Throwable) {
+            logBuffer.d(TAG, "Reverse TLS dial ${candidate.host}:${candidate.port} (${candidate.source}) failed: ${t.message}")
+            runCatching { session?.close("dial_failed") }
+            runCatching { transport.close() }
+            null
         }
     }
 
@@ -639,29 +946,54 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
         }
 
         authRateLimiter.recordSuccess(remoteIp)
+        activateSession(
+            candidateSession = candidateSession,
+            transport = transport,
+            remoteIp = remoteIp,
+            priority = 2,
+            isUsbOverride = false,
+            labelPrefix = "legacy"
+        )
+    }
 
-        val localIp = transport.localAddress
+    private suspend fun activateSession(
+        candidateSession: ProtocolSession,
+        transport: Transport,
+        remoteIp: String,
+        priority: Int,
+        isUsbOverride: Boolean,
+        labelPrefix: String,
+    ): CompletableDeferred<Unit> {
+        val localIp = transport.localIp ?: "unknown"
         val ifaces = NetworkInterfaceEnumerator.listUpIpv4Interfaces()
         val transportInfo = classifySessionTransport(localIp, ifaces, wifiInterfaceNames)
-        val transportLabel = when (transportInfo.transportType) {
-            "USB tether" -> "tcp-usb(${transportInfo.interfaceName})"
-            "WIFI" -> "tcp-wifi(${transportInfo.interfaceName})"
-            else -> "tcp(${transportInfo.interfaceName})"
+        val isUsb = isUsbOverride || transportInfo.transportType == "USB tether"
+        val resolvedType = if (isUsb) "USB tether" else transportInfo.transportType
+        val scheme = if (transport.tlsProtocol != null) "tls" else "tcp"
+        val transportLabel = when {
+            isUsb -> "$scheme-usb(${transportInfo.interfaceName})"
+            resolvedType == "WIFI" -> "$scheme-wifi(${transportInfo.interfaceName})"
+            else -> "$scheme(${transportInfo.interfaceName})"
         }
-        val activeTransportDisplay = "${transportInfo.transportType} (${transportInfo.interfaceName})"
+        val activeTransportDisplay = "$resolvedType (${transportInfo.interfaceName}, $labelPrefix)"
 
         logBuffer.i(
             TAG,
-            "Session ${candidateSession.sessionId} carried by transport=${transportInfo.transportType} " +
-                "interface=${transportInfo.interfaceName} localIp=${transportInfo.localIp} remoteIp=$remoteIp"
+            "Session ${candidateSession.sessionId} carried by transport=$resolvedType " +
+                "interface=${transportInfo.interfaceName} localIp=$localIp remoteIp=$remoteIp tls=${transport.tlsProtocol ?: "none"}"
         )
 
+        val closedDeferred = CompletableDeferred<Unit>()
         sessionMutex.withLock {
             val oldSession = activeSession
             val oldLogId = activeSessionLogId
+            val oldClosedDeferred = activeSessionClosedSignal
             activeSessionMonitorJob?.cancel()
 
             activeSession = candidateSession
+            activeSessionPriority = priority
+            activeSessionIsUsb = isUsb
+            activeSessionClosedSignal = closedDeferred
             activeSessionLogId = runCatching {
                 repository.recordServiceSessionStart(transport = transportLabel)
             }.onFailure {
@@ -673,6 +1005,8 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
                     sessionState = candidateSession.state.value,
                     peerEndpoint = remoteIp,
                     activeTransport = activeTransportDisplay,
+                    tlsProtocol = transport.tlsProtocol,
+                    udpActive = candidateSession.isUdpActive,
                     rttStats = candidateSession.rttStats.value
                 )
             }
@@ -693,7 +1027,9 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
                     TAG,
                     "Seamless handover: closing old session ${oldSession.sessionId} after attaching ${candidateSession.sessionId}"
                 )
-                runCatching { oldSession.sendByeAndClose("replaced_by_new_session") }
+                val byeReason = if (isUsb) "migrated_to_usb" else "replaced_by_new_session"
+                runCatching { oldSession.sendByeAndClose(byeReason) }
+                oldClosedDeferred?.complete(Unit)
                 if (oldLogId != null) {
                     runCatching {
                         repository.recordServiceSessionEnd(oldLogId, oldSession.rttStats.value.avgMs)
@@ -705,26 +1041,40 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
                 launch {
                     candidateSession.rttStats.collect { stats ->
                         statusHolder.update { st ->
-                            if (activeSession === candidateSession) st.copy(rttStats = stats) else st
+                            if (activeSession === candidateSession) {
+                                st.copy(rttStats = stats, udpActive = candidateSession.isUdpActive)
+                            } else {
+                                st
+                            }
                         }
                     }
                 }
                 candidateSession.state.collect { sessState ->
                     statusHolder.update { st ->
-                        if (activeSession === candidateSession) st.copy(sessionState = sessState) else st
+                        if (activeSession === candidateSession) {
+                            st.copy(sessionState = sessState, udpActive = candidateSession.isUdpActive)
+                        } else {
+                            st
+                        }
                     }
                     if (sessState is SessionState.Closed) {
+                        closedDeferred.complete(Unit)
                         onSessionClosed(candidateSession)
                     }
                 }
             }
         }
+        return closedDeferred
     }
 
     private suspend fun onSessionClosed(closedSession: ProtocolSession) {
         sessionMutex.withLock {
             if (activeSession !== closedSession) return
             activeSession = null
+            activeSessionPriority = Int.MAX_VALUE
+            activeSessionIsUsb = false
+            activeSessionClosedSignal?.complete(Unit)
+            activeSessionClosedSignal = null
             val logId = activeSessionLogId
             activeSessionLogId = null
 
@@ -741,7 +1091,9 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
                 it.copy(
                     sessionState = closedSession.state.value,
                     peerEndpoint = null,
-                    activeTransport = null
+                    activeTransport = null,
+                    tlsProtocol = null,
+                    udpActive = false
                 )
             }
         }
@@ -1192,6 +1544,7 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
         const val ACTION_RETRY_FEATURE = "com.phoneperiph.action.RETRY_FEATURE"
         const val ACTION_MEDIA_PROJECTION_CONSENT = "com.phoneperiph.action.MEDIA_PROJECTION_CONSENT"
         const val ACTION_STOP_PHONE_AUDIO = "com.phoneperiph.action.STOP_PHONE_AUDIO"
+        const val ACTION_RECONNECT_NOW = "com.phoneperiph.action.RECONNECT_NOW"
         const val EXTRA_START_REASON = "start_reason"
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
@@ -1257,6 +1610,13 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
             return Intent(context, LinkService::class.java).apply {
                 action = ACTION_RETRY_FEATURE
                 putExtra(EXTRA_USER_ACTION_FEATURE, featureId)
+                putExtra(EXTRA_START_REASON, reason)
+            }
+        }
+
+        fun createReconnectNowIntent(context: Context, reason: String = "qr_paired"): Intent {
+            return Intent(context, LinkService::class.java).apply {
+                action = ACTION_RECONNECT_NOW
                 putExtra(EXTRA_START_REASON, reason)
             }
         }

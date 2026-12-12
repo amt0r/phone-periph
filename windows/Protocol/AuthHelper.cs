@@ -147,6 +147,62 @@ public static class AuthHelper
         return negotiated;
     }
 
+    public static UdpSessionKeys DeriveUdpKeys(
+        ReadOnlySpan<byte> secret,
+        ReadOnlySpan<byte> nonceA,
+        ReadOnlySpan<byte> nonceB,
+        string deviceIdA,
+        string deviceIdB)
+    {
+        if (secret.Length != ProtocolConstants.SecretLength)
+        {
+            throw new ProtocolException($"secret must be {ProtocolConstants.SecretLength} bytes");
+        }
+        if (nonceA.Length != ProtocolConstants.NonceLength)
+        {
+            throw new ProtocolException($"nonceA must be {ProtocolConstants.NonceLength} bytes");
+        }
+        if (nonceB.Length != ProtocolConstants.NonceLength)
+        {
+            throw new ProtocolException($"nonceB must be {ProtocolConstants.NonceLength} bytes");
+        }
+        if (string.IsNullOrEmpty(deviceIdA))
+        {
+            throw new ProtocolException("deviceIdA must not be empty");
+        }
+        if (string.IsNullOrEmpty(deviceIdB))
+        {
+            throw new ProtocolException("deviceIdB must not be empty");
+        }
+
+        byte[] kdfDomain = Encoding.UTF8.GetBytes(ProtocolConstants.UdpKdfDomain);
+        byte[] idABytes = Encoding.UTF8.GetBytes(deviceIdA);
+        byte[] idBBytes = Encoding.UTF8.GetBytes(deviceIdB);
+        int baseLen = kdfDomain.Length + nonceA.Length + nonceB.Length + idABytes.Length + idBBytes.Length;
+        byte[] input = new byte[baseLen + 1];
+        int offset = 0;
+        kdfDomain.CopyTo(input.AsSpan(offset));
+        offset += kdfDomain.Length;
+        nonceA.CopyTo(input.AsSpan(offset));
+        offset += nonceA.Length;
+        nonceB.CopyTo(input.AsSpan(offset));
+        offset += nonceB.Length;
+        idABytes.CopyTo(input.AsSpan(offset));
+        offset += idABytes.Length;
+        idBBytes.CopyTo(input.AsSpan(offset));
+
+        byte[] keyAtoB = ComputeTaggedKdf(secret, input, baseLen, 0x01);
+        byte[] keyBtoA = ComputeTaggedKdf(secret, input, baseLen, 0x02);
+        byte[] sessionTag = ComputeTaggedKdf(secret, input, baseLen, 0x03)[..UdpPacketCodec.SessionTagLength];
+        return new UdpSessionKeys(keyAtoB, keyBtoA, sessionTag);
+    }
+
+    private static byte[] ComputeTaggedKdf(ReadOnlySpan<byte> secret, byte[] input, int baseLen, byte tagByte)
+    {
+        input[baseLen] = tagByte;
+        return HMACSHA256.HashData(secret, input);
+    }
+
     private static byte[] DecodeBase64Strict(string value, string label)
     {
         ArgumentNullException.ThrowIfNull(value);

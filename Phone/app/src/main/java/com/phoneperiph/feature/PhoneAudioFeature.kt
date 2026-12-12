@@ -3,10 +3,13 @@ package com.phoneperiph.feature
 import android.content.Intent
 import com.phoneperiph.audio.AudioCaptureBackend
 import com.phoneperiph.audio.MediaProjectionCaptureBackend
+import com.phoneperiph.audio.OpusAudioCodec
+import com.phoneperiph.audio.Pcm16AudioCodec
 import com.phoneperiph.data.LogBuffer
 import com.phoneperiph.protocol.AudioParams
 import com.phoneperiph.protocol.Channels
 import com.phoneperiph.protocol.Frame
+import com.phoneperiph.protocol.FrameKinds
 import com.phoneperiph.service.MediaProjectionForegroundController
 import com.phoneperiph.session.Session
 import kotlinx.coroutines.CancellationException
@@ -56,7 +59,10 @@ class PhoneAudioFeature @Inject constructor(
 
     private val framesSentThisSec = AtomicLong(0L)
     private val totalFramesSent = AtomicLong(0L)
+    private val txWireBytesThisSec = AtomicLong(0L)
+    @Volatile private var lastCodecTag: String = Pcm16AudioCodec.CODEC_ID
     @Volatile private var lastRmsDbfs: Double = -96.0
+    @Volatile private var opusCodec: OpusAudioCodec? = null
 
     override suspend fun start(session: Session) {
         startStreamingInternal(
@@ -182,7 +188,11 @@ class PhoneAudioFeature @Inject constructor(
 
             framesSentThisSec.set(0L)
             totalFramesSent.set(0L)
+            txWireBytesThisSec.set(0L)
+            lastCodecTag = Pcm16AudioCodec.CODEC_ID
             lastRmsDbfs = -96.0
+            val codec = opusCodec ?: OpusAudioCodec.createForStereoAudio().also { opusCodec = it }
+            codec.reset()
 
             transition(FeatureState.Active)
             logBuffer.i(
@@ -195,12 +205,18 @@ class PhoneAudioFeature @Inject constructor(
                     backend.startCapture(params.sampleRate, params.channels).collect { pcmFrame ->
                         lastRmsDbfs = computeRmsDbfs(pcmFrame)
                         val currentSession = activeSession ?: return@collect
+                        val useOpus = currentSession.peerCaps.contains(OpusAudioCodec.CODEC_ID)
+                        val payload = if (useOpus) codec.encodePcmBytes(pcmFrame) else pcmFrame
+                        val kind = if (useOpus) FrameKinds.AUDIO_OPUS else FrameKinds.DEFAULT
+                        lastCodecTag = if (useOpus) OpusAudioCodec.CODEC_ID else Pcm16AudioCodec.CODEC_ID
+                        txWireBytesThisSec.addAndGet(payload.size.toLong())
+
                         val frame = Frame(
                             channel = Channels.PHONE_AUDIO,
-                            kind = 0,
+                            kind = kind,
                             flags = 0,
                             timestampUs = System.nanoTime() / 1_000L,
-                            payload = pcmFrame
+                            payload = payload
                         )
                         currentSession.sendFrame(frame)
                         framesSentThisSec.incrementAndGet()
@@ -220,13 +236,19 @@ class PhoneAudioFeature @Inject constructor(
                     delay(1_000L)
                     val fps = framesSentThisSec.getAndSet(0L)
                     val total = totalFramesSent.get()
+                    val wireBytes = txWireBytesThisSec.getAndSet(0L)
+                    val kbps = wireBytes * 8.0 / 1000.0
                     val rms = lastRmsDbfs
                     val bar = formatLevelBar(rms)
+                    val xport = if (activeSession?.isUdpActive == true) "udp" else "tcp"
                     logBuffer.i(
                         TAG,
                         String.format(
                             Locale.US,
-                            "PhoneAudio(tx): fps=%d total=%d rms=%.1fdBFS %s",
+                            "PhoneAudio(tx %s/%s %.1fkbps): fps=%d total=%d rms=%.1fdBFS %s",
+                            lastCodecTag,
+                            xport,
+                            kbps,
                             fps,
                             total,
                             rms,

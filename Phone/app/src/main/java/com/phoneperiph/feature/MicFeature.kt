@@ -2,10 +2,13 @@ package com.phoneperiph.feature
 
 import android.media.MediaRecorder
 import com.phoneperiph.audio.AudioCaptureBackend
+import com.phoneperiph.audio.OpusAudioCodec
+import com.phoneperiph.audio.Pcm16AudioCodec
 import com.phoneperiph.data.LogBuffer
 import com.phoneperiph.protocol.AudioParams
 import com.phoneperiph.protocol.Channels
 import com.phoneperiph.protocol.Frame
+import com.phoneperiph.protocol.FrameKinds
 import com.phoneperiph.service.MicForegroundController
 import com.phoneperiph.session.Session
 import kotlinx.coroutines.CancellationException
@@ -72,7 +75,10 @@ class MicFeature @Inject constructor(
 
     private val framesSentThisSec = AtomicLong(0L)
     private val totalFramesSent = AtomicLong(0L)
+    private val txWireBytesThisSec = AtomicLong(0L)
+    @Volatile private var lastCodecTag: String = Pcm16AudioCodec.CODEC_ID
     @Volatile private var lastRmsDbfs: Double = -96.0
+    @Volatile private var opusCodec: OpusAudioCodec? = null
 
     fun setAudioSource(source: MicAudioSource) {
         if (_audioSource.value == source) return
@@ -167,7 +173,11 @@ class MicFeature @Inject constructor(
             val source = _audioSource.value
             framesSentThisSec.set(0L)
             totalFramesSent.set(0L)
+            txWireBytesThisSec.set(0L)
+            lastCodecTag = Pcm16AudioCodec.CODEC_ID
             lastRmsDbfs = -96.0
+            val codec = opusCodec ?: OpusAudioCodec.createForMic().also { opusCodec = it }
+            codec.reset()
 
             transition(FeatureState.Active)
 
@@ -184,12 +194,18 @@ class MicFeature @Inject constructor(
                             lastRmsDbfs = computeRmsDbfs(pcmFrame)
                             val currentSession = activeSession
                             if (currentSession != null) {
+                                val useOpus = currentSession.peerCaps.contains(OpusAudioCodec.CODEC_ID)
+                                val payload = if (useOpus) codec.encodePcmBytes(pcmFrame) else pcmFrame
+                                val kind = if (useOpus) FrameKinds.AUDIO_OPUS else FrameKinds.DEFAULT
+                                lastCodecTag = if (useOpus) OpusAudioCodec.CODEC_ID else Pcm16AudioCodec.CODEC_ID
+                                txWireBytesThisSec.addAndGet(payload.size.toLong())
+
                                 val frame = Frame(
                                     channel = Channels.MIC,
-                                    kind = 0,
+                                    kind = kind,
                                     flags = 0,
                                     timestampUs = System.nanoTime() / 1_000L,
-                                    payload = pcmFrame
+                                    payload = payload
                                 )
                                 currentSession.sendFrame(frame)
                                 framesSentThisSec.incrementAndGet()
@@ -212,15 +228,23 @@ class MicFeature @Inject constructor(
                     delay(1_000L)
                     val fps = framesSentThisSec.getAndSet(0L)
                     val total = totalFramesSent.get()
+                    val wireBytes = txWireBytesThisSec.getAndSet(0L)
+                    val kbps = wireBytes * 8.0 / 1000.0
                     val dbfs = lastRmsDbfs
-                    val sessionState = if (activeSession != null) "tx" else "local-only"
+                    val session = activeSession
+                    val sessionState = when {
+                        session == null -> "local-only"
+                        session.isUdpActive -> "tx $lastCodecTag/udp"
+                        else -> "tx $lastCodecTag/tcp"
+                    }
                     logBuffer.i(
                         TAG,
                         String.format(
                             Locale.US,
-                            "Mic(%s/%s gain=%.2f): fps=%d total=%d rms=%.1fdBFS",
+                            "Mic(%s/%s %.1fkbps gain=%.2f): fps=%d total=%d rms=%.1fdBFS",
                             source.label,
                             sessionState,
+                            kbps,
                             gainMultiplier,
                             fps,
                             total,

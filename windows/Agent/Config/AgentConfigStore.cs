@@ -12,6 +12,7 @@ public sealed class AgentPaths
     public string AppDataDir { get; }
     public string ConfigFilePath { get; }
     public string LogsDir { get; }
+    public string CertPfxPath { get; }
 
     public AgentPaths(string? appDataDir = null)
     {
@@ -20,6 +21,7 @@ public sealed class AgentPaths
             "PhonePeriph");
         ConfigFilePath = Path.Combine(AppDataDir, "config.json");
         LogsDir = Path.Combine(AppDataDir, "logs");
+        CertPfxPath = Path.Combine(AppDataDir, "pc-cert.pfx");
     }
 }
 
@@ -57,6 +59,21 @@ public sealed class AgentConfigModel
 
     [JsonPropertyName("wavSinkOutputPath")]
     public string WavSinkOutputPath { get; set; } = string.Empty;
+
+    [JsonPropertyName("listenPort")]
+    public int ListenPort { get; set; } = ProtocolConstants.DefaultPcTlsPort;
+
+    [JsonPropertyName("udpPort")]
+    public int UdpPort { get; set; } = ProtocolConstants.DefaultUdpMediaPort;
+
+    [JsonPropertyName("allowLegacyPlaintextOutbound")]
+    public bool AllowLegacyPlaintextOutbound { get; set; }
+
+    [JsonPropertyName("preferOpus")]
+    public bool PreferOpus { get; set; } = true;
+
+    [JsonPropertyName("preferUdpMedia")]
+    public bool PreferUdpMedia { get; set; } = true;
 
     [JsonPropertyName("settings")]
     public JsonObject Settings { get; set; } = SettingsDocument.Default().ToStorageJsonObject();
@@ -142,6 +159,16 @@ public sealed class AgentConfigStore : ISettingsStore
             if (config.LastKnownPort <= 0)
             {
                 config.LastKnownPort = Transport.TcpTransport.DefaultPort;
+                createdOrUpdated = true;
+            }
+            if (config.ListenPort is <= 0 or > 65535)
+            {
+                config.ListenPort = ProtocolConstants.DefaultPcTlsPort;
+                createdOrUpdated = true;
+            }
+            if (config.UdpPort is <= 0 or > 65535)
+            {
+                config.UdpPort = ProtocolConstants.DefaultUdpMediaPort;
                 createdOrUpdated = true;
             }
             if (config.UsbInterfacePatterns is null || config.UsbInterfacePatterns.Count == 0)
@@ -260,6 +287,25 @@ public sealed class AgentConfigStore : ISettingsStore
             _logger.LogInformation("Saved last-known endpoint {Host}:{Port} (deviceId={DeviceId})",
                 config.LastKnownHost, config.LastKnownPort,
                 string.IsNullOrEmpty(config.LastKnownDeviceId) ? "<none>" : config.LastKnownDeviceId);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public async Task<AgentConfigModel> RegenerateSecretAsync(CancellationToken ct = default)
+    {
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var config = _cached ?? new AgentConfigModel();
+            config.Secret = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+            FirstRunSecret = null;
+            await WriteConfigInternalAsync(config, ct).ConfigureAwait(false);
+            _cached = config;
+            _logger.LogInformation("Regenerated 32-byte base64 pairing secret");
+            return config;
         }
         finally
         {

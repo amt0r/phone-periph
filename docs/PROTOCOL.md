@@ -48,12 +48,17 @@ Every message on the byte stream is encoded as a **Frame** consisting of a fixed
 | Bit | Mask | Name | Meaning |
 |---:|---:|---|---|
 | `0` | `0x0001` | `FLAG_GAP_OR_SILENCE` | Valid on audio channels (`1..3`): marks a silence/comfort-gap interval. Payload MAY be empty (`payloadLength == 0`) or zero-filled PCM16. |
-| `1..15` | `0xFFFE` | *(reserved)* | MUST be `0` when sending; receivers MUST ignore reserved bits. |
+| `1` | `0x0002` | `FLAG_RELIABLE` | `v2`: sender hint to transmit this frame over reliable TLS TCP instead of UDP (e.g., mouse button press/release). Ignored by receivers. |
+| `2..15` | `0xFFFC` | *(reserved)* | MUST be `0` when sending; receivers MUST ignore reserved bits. |
 
 ### 2.4 Header `kind` Field
 
 - In protocol `v1` (MVP), `kind` MUST be `0` for all defined channels (`0..5`).
-- `kind` values `1..255` are reserved for future per-channel sub-formats (e.g., alternative encodings). If a receiver encounters an unrecognized `kind` on a known channel, it MUST ignore the frame (non-fatal) rather than closing the connection.
+- In protocol `v2`:
+  - `kind = 0`: Default format (`PCM16` on audio channels `1..3`, JSON on `0`, HID on `4..5`).
+  - `kind = 1` (`AUDIO_OPUS`): Raw RFC 6716 Opus 20 ms frame on audio channels (`1..3`).
+  - `kind = 2` (`UDP_PROBE`) and `kind = 3` (`UDP_PROBE_ACK`): Control (`channel = 0`) UDP path-verification frames sent over encrypted UDP.
+- Unrecognized `kind` values on a known channel MUST be ignored (non-fatal) rather than closing the connection.
 
 ---
 
@@ -222,15 +227,25 @@ Graceful session termination notification sent before closing the transport.
 ```
 - `reason` (string, optional on decode / defaults to `""`): Human-readable disconnect reason.
 
+#### 12. `UdpOffer` (`v2`)
+Sent over authenticated TLS TCP right after `AuthOk` to advertise the sender's encrypted UDP media port.
+```json
+{
+  "t": "UdpOffer",
+  "port": 47802
+}
+```
+- `port` (integer, required, `1..65535`): Local UDP socket port bound by the sender for encrypted media/mouse datagrams.
+
 ---
 
-## 5. Mutual Authentication (`v1`, No Encryption in MVP)
+## 5. Mutual Authentication (`v1` / `v2`)
 
-PhonePeriph `v1` provides **mutual authentication** over an unencrypted local transport (USB tethering or trusted LAN Wi-Fi) using a pre-shared **256-bit (32-byte) secret** provisioned in both device configs as Base64.
+PhonePeriph provides **mutual authentication** using a pre-shared **256-bit (32-byte) secret** provisioned in both device configs as Base64. In `v2`, the stream runs over **TLS 1.2/1.3 with SHA-256 certificate fingerprint pinning**; legacy `v1` mode uses unencrypted TCP when explicitly enabled.
 
 ### 5.1 Roles
-- **`A` (Initiator / Connecting Side):** The **PC** (connects outbound to the listening phone).
-- **`B` (Responder / Listening Side):** The **Phone** (accepts inbound connection).
+- **`A` (Initiator / Connecting Side):** The side opening the outbound TCP/TLS connection (**Phone** in `v2` Reverse TLS mode; **PC** in legacy `v1` forward mode).
+- **`B` (Responder / Listening Side):** The side accepting the inbound TCP/TLS connection (**PC** in `v2` Reverse TLS mode; **Phone** in legacy `v1` forward mode).
 
 ### 5.2 Proof Formula
 Both sides compute the HMAC-SHA256 tag over the canonical transcript input:
@@ -389,3 +404,42 @@ This worked example encodes a control `Ping` frame (`id = 42`) sent at `timestam
   `36bc157a74d6154e3323e6fbb6d19a032728b19b86ac9d2a2b94c1d46ed64d11`
 - Base64 `AuthProof.proof`:
   `NrwVenTWFU4zI+b7ttGaAycosZuGrJ0qK5TB1G7WTRE=`
+
+---
+
+## 10. Protocol `v2` Extensions (Post-MVP Security, Reverse Connection, Opus & Encrypted UDP)
+
+### 10.1 Reverse TLS Connection & Certificate Pinning
+- **PC Listener:** PC listens on TCP `0.0.0.0:47801` with a persistent self-signed ECDSA P-256 X.509 certificate (`TLSv1.3` / `TLSv1.2`).
+- **Certificate Pinning:** Phone verifies `SHA-256(leafCert.encoded)` in constant time against the 64-hex-char fingerprint provisioned via QR pairing (`fp`). Any mismatch aborts the handshake without falling back to plaintext.
+- **Discovery:**
+  1. **Priority 1 (`usb-wake`):** PC sends signed `UsbWakePacket` UDP beacons to the USB tether gateway on port `47803` (`PPW2 || u16_le(len) || json || HMAC-SHA256(secret, ...)`).
+  2. **Priority 2 (`tls-saved`):** Saved/QR PC IPv4 hosts (`:47801`).
+  3. **Priority 3 (`mdns-pc`):** PC advertises `_phoneperiph-pc._tcp` (`v=2`, `tls=1`, `deviceId`, `fp`).
+
+### 10.2 QR Pairing URI (`phoneperiph://pair`)
+```text
+phoneperiph://pair?v=2&id=<pcDeviceId>&name=<pcName>&host=<primaryIp>&port=47801&secret=<base64>&fp=<64hexSha256>&hosts=<ip1,ip2>
+```
+
+### 10.3 Opus Audio (`kind = 1`)
+- Audio channels (`1`, `2`, `3`) continue using 20 ms framing at `48000 Hz` (`960` samples/channel).
+- When `"opus"` is present in peer `Hello.caps`, senders encode 20 ms PCM16 into a single raw RFC 6716 Opus packet with `kind = 1`:
+  - Channel `1` (`mic`, mono): `OPUS_APPLICATION_VOIP`, `32 kbps`, `complexity = 5`, in-band FEC enabled.
+  - Channels `2`, `3` (`pcAudio`, `phoneAudio`, stereo): `OPUS_APPLICATION_AUDIO`, `96 kbps`, `complexity = 5`, in-band FEC enabled.
+
+### 10.4 Encrypted UDP Media Channel (`:47802`, `AES-256-GCM`)
+- **Key Derivation:** After `AuthOk`, when `negotiatedVersion >= 2` and `"udp"` is in `caps`:
+  ```text
+  base       = UTF8("phoneperiph-udp-v2") || nonceA(16) || nonceB(16) || UTF8(deviceIdA) || UTF8(deviceIdB)
+  keyAtoB    = HMAC-SHA256(secret, base || 0x01)   (32 bytes)
+  keyBtoA    = HMAC-SHA256(secret, base || 0x02)   (32 bytes)
+  sessionTag = HMAC-SHA256(secret, base || 0x03)[0..3] (4 bytes)
+  ```
+- **Datagram Wire Format:**
+  `[sessionTag (4B)] || [seq (u64 LE, 8B, starts at 1)] || [AES-256-GCM ciphertext of FrameCodec.encode(frame)] || [GCM tag (16B)]`
+  where `nonce (12B) = AAD (12B) = sessionTag || seq_le64`. Receivers enforce a 64-packet sliding `ReplayWindow`.
+- **Channel Routing:**
+  - `channels 1..3` (`mic`, `pcAudio`, `phoneAudio`) and `channel 4` (`mouse` motion/scroll) travel over encrypted UDP when ready and `encodedFrame.size <= 1200` bytes.
+  - `channel 0` (`control`), `channel 5` (`keyboard`), and `channel 4` button transitions (`FLAG_RELIABLE = 0x0002`) MUST travel over TLS TCP. Receivers ignore any `control` or `keyboard` frame received over UDP.
+- **Test Vectors:** Verified byte-for-byte across Kotlin JVM and .NET 8 in `protocol-vectors/v2_vectors.json`.

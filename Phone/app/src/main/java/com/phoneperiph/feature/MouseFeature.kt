@@ -12,6 +12,7 @@ import com.phoneperiph.data.LogBuffer
 import com.phoneperiph.protocol.Channels
 import com.phoneperiph.protocol.Frame
 import com.phoneperiph.protocol.MouseEvent
+import com.phoneperiph.protocol.ProtocolConstants
 import com.phoneperiph.protocol.SettingsDocument
 import com.phoneperiph.session.Session
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -81,6 +82,7 @@ class MouseFeature @Inject constructor(
     @Volatile private var activeSession: Session? = null
     @Volatile private var moving: Boolean = false
     @Volatile private var buttonsMask: Int = 0
+    @Volatile private var lastSentButtonsMask: Int = 0
     @Volatile private var sensitivity: Double = SettingsDocument.DEFAULT_MOUSE_SENSITIVITY
     @Volatile private var deadzone: Double = SettingsDocument.DEFAULT_MOUSE_DEADZONE
     @Volatile private var mapping: AxisMapping = _debugState.value.mapping
@@ -161,6 +163,7 @@ class MouseFeature @Inject constructor(
             coalescer.reset()
             moving = false
             buttonsMask = 0
+            lastSentButtonsMask = 0
             gyroSampleCount.set(0)
             txPacketCount.set(0)
 
@@ -211,7 +214,7 @@ class MouseFeature @Inject constructor(
             val releaseFrame = Frame(
                 channel = Channels.MOUSE,
                 kind = 0,
-                flags = 0,
+                flags = ProtocolConstants.FLAG_RELIABLE,
                 timestampUs = System.nanoTime() / 1_000L,
                 payload = MouseEvent(0, 0, 0, 0).encode()
             )
@@ -362,10 +365,12 @@ class MouseFeature @Inject constructor(
                 }
                 val event = coalescer.pollReady(System.nanoTime()) ?: continue
                 val session = activeSession ?: continue
+                val reliable = event.buttonsMask != lastSentButtonsMask
+                lastSentButtonsMask = event.buttonsMask
                 val frame = Frame(
                     channel = Channels.MOUSE,
                     kind = 0,
-                    flags = 0,
+                    flags = if (reliable) ProtocolConstants.FLAG_RELIABLE else 0,
                     timestampUs = System.nanoTime() / 1_000L,
                     payload = event.encode()
                 )

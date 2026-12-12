@@ -145,6 +145,62 @@ object AuthHelper {
         return negotiated
     }
 
+    fun deriveUdpKeys(
+        secret: ByteArray,
+        nonceA: ByteArray,
+        nonceB: ByteArray,
+        deviceIdA: String,
+        deviceIdB: String,
+    ): UdpSessionKeys {
+        if (secret.size != ProtocolConstants.SECRET_LENGTH) {
+            throw ProtocolException("secret must be ${ProtocolConstants.SECRET_LENGTH} bytes")
+        }
+        if (nonceA.size != ProtocolConstants.NONCE_LENGTH) {
+            throw ProtocolException("nonceA must be ${ProtocolConstants.NONCE_LENGTH} bytes")
+        }
+        if (nonceB.size != ProtocolConstants.NONCE_LENGTH) {
+            throw ProtocolException("nonceB must be ${ProtocolConstants.NONCE_LENGTH} bytes")
+        }
+        if (deviceIdA.isEmpty()) {
+            throw ProtocolException("deviceIdA must not be empty")
+        }
+        if (deviceIdB.isEmpty()) {
+            throw ProtocolException("deviceIdB must not be empty")
+        }
+
+        val kdfDomain = ProtocolConstants.UDP_KDF_DOMAIN.toByteArray(Charsets.UTF_8)
+        val idABytes = deviceIdA.toByteArray(Charsets.UTF_8)
+        val idBBytes = deviceIdB.toByteArray(Charsets.UTF_8)
+        val baseLen = kdfDomain.size + nonceA.size + nonceB.size + idABytes.size + idBBytes.size
+        val input = ByteArray(baseLen + 1)
+        var offset = 0
+        kdfDomain.copyInto(input, offset)
+        offset += kdfDomain.size
+        nonceA.copyInto(input, offset)
+        offset += nonceA.size
+        nonceB.copyInto(input, offset)
+        offset += nonceB.size
+        idABytes.copyInto(input, offset)
+        offset += idABytes.size
+        idBBytes.copyInto(input, offset)
+
+        fun hmacWithTag(tagByte: Byte): ByteArray {
+            input[baseLen] = tagByte
+            val mac = Mac.getInstance("HmacSHA256")
+            mac.init(SecretKeySpec(secret, "HmacSHA256"))
+            return mac.doFinal(input)
+        }
+
+        val keyAtoB = hmacWithTag(0x01)
+        val keyBtoA = hmacWithTag(0x02)
+        val sessionTag = hmacWithTag(0x03).copyOfRange(0, UdpPacketCodec.SESSION_TAG_LENGTH)
+        return UdpSessionKeys(
+            keyAtoB = keyAtoB,
+            keyBtoA = keyBtoA,
+            sessionTag = sessionTag,
+        )
+    }
+
     private fun decodeBase64Strict(value: String, label: String): ByteArray = try {
         Base64.getDecoder().decode(value)
     } catch (e: IllegalArgumentException) {

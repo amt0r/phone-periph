@@ -67,6 +67,16 @@ sealed interface ControlMessage {
         val reason: String = "",
     ) : ControlMessage
 
+    data class UdpOffer(
+        val port: Int,
+    ) : ControlMessage {
+        init {
+            if (port !in 1..65535) {
+                throw ProtocolException("UdpOffer port out of range: $port")
+            }
+        }
+    }
+
     /** Forward-compatibility placeholder for unrecognized control message types. */
     data class Unknown(
         val type: String,
@@ -131,6 +141,9 @@ object ControlJson {
     @Serializable
     private data class ByeDto(val reason: String = "")
 
+    @Serializable
+    private data class UdpOfferDto(val port: Int)
+
     fun encode(message: ControlMessage): ByteArray =
         encodeToString(message).encodeToByteArray()
 
@@ -182,6 +195,10 @@ object ControlJson {
             is ControlMessage.Bye -> withType(
                 "Bye",
                 json.encodeToJsonElement(ByeDto(message.reason)).jsonObject,
+            )
+            is ControlMessage.UdpOffer -> withType(
+                "UdpOffer",
+                json.encodeToJsonElement(UdpOfferDto(message.port)).jsonObject,
             )
             is ControlMessage.Unknown -> throw ProtocolException(
                 "Cannot serialize unknown ControlMessage type '${message.type}'"
@@ -255,6 +272,10 @@ object ControlJson {
                 "Bye" -> {
                     val dto = json.decodeFromJsonElement(ByeDto.serializer(), root)
                     ControlMessage.Bye(dto.reason)
+                }
+                "UdpOffer" -> {
+                    val dto = json.decodeFromJsonElement(UdpOfferDto.serializer(), root)
+                    ControlMessage.UdpOffer(dto.port)
                 }
                 else -> ControlMessage.Unknown(type)
             }

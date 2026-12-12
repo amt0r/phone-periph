@@ -10,6 +10,7 @@ import com.phoneperiph.protocol.FrameDecoder
 import com.phoneperiph.protocol.ProtocolConstants
 import com.phoneperiph.protocol.ProtocolException
 import com.phoneperiph.transport.Transport
+import com.phoneperiph.transport.UdpMediaTransport
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -62,6 +63,9 @@ class ProtocolSession(
     private val pingIntervalMs: Long = DEFAULT_PING_INTERVAL_MS,
     private val rttLogIntervalMs: Long = DEFAULT_RTT_LOG_INTERVAL_MS,
     private val readIdleTimeoutMs: Long = DEFAULT_READ_IDLE_TIMEOUT_MS,
+    private val enableUdpMedia: Boolean = true,
+    private val preferredUdpPort: Int = ProtocolConstants.DEFAULT_UDP_MEDIA_PORT,
+    private val peerIpOverride: String? = null,
     private val onAuthFailed: ((String) -> Unit)? = null
 ) : Session {
 
@@ -73,6 +77,19 @@ class ProtocolSession(
 
     private val _rttStats = MutableStateFlow(RttStats())
     override val rttStats: StateFlow<RttStats> = _rttStats.asStateFlow()
+
+    @Volatile private var _peerCaps: Set<String> = emptySet()
+    override val peerCaps: Set<String>
+        get() = _peerCaps
+
+    @Volatile private var udpTransport: UdpMediaTransport? = null
+    @Volatile private var resolvedPeerIp: String? = null
+
+    override val isUdpActive: Boolean
+        get() = udpTransport?.isReady == true
+
+    override val tlsProtocol: String?
+        get() = transport.tlsProtocol
 
     private val rttTracker = RttTracker()
     private val pendingPings = ConcurrentHashMap<Long, Long>()
@@ -131,6 +148,17 @@ class ProtocolSession(
 
     override suspend fun sendFrame(frame: Frame) {
         if (closed.get()) return
+        val udp = udpTransport
+        if (udp != null &&
+            udp.isReady &&
+            isUdpEligibleChannel(frame.channel) &&
+            (frame.flags and ProtocolConstants.FLAG_RELIABLE) == 0
+        ) {
+            val encoded = FrameCodec.encode(frame)
+            if (encoded.size <= ProtocolConstants.MAX_UDP_FRAME_BYTES && udp.sendEncodedFrame(encoded)) {
+                return
+            }
+        }
         val target = if (isHighPriorityChannel(frame.channel)) highPriorityQueue else normalPriorityQueue
         target.send(frame)
     }
@@ -163,6 +191,9 @@ class ProtocolSession(
         normalPriorityQueue.close()
         handshakeChannel.close()
         postAuthReady.cancel()
+        val udp = udpTransport
+        udpTransport = null
+        runCatching { udp?.close() }
         withContext(NonCancellable) {
             runCatching { transport.close() }
         }
@@ -205,7 +236,7 @@ class ProtocolSession(
             sendAuthFailAndWait("invalid_hello")
             throw e
         }
-        AuthHelper.negotiateVersion(ProtocolConstants.PROTOCOL_VERSION, peerHello.v)
+        val negotiatedVersion = AuthHelper.negotiateVersion(ProtocolConstants.PROTOCOL_VERSION, peerHello.v)
 
         val (nonceA, deviceIdA, nonceB, deviceIdB) = if (role == SessionRole.INITIATOR) {
             Quad(localNonce, localDeviceId, peerNonce, peerHello.deviceId)
@@ -233,10 +264,48 @@ class ProtocolSession(
         sendControl(ControlMessage.AuthOk)
         awaitHandshakeMessage<ControlMessage.AuthOk>("AuthOk")
 
+        _peerCaps = peerHello.caps.toSet()
         _state.value = SessionState.Authenticated(peerHello.deviceId, peerHello.deviceName)
         postAuthReady.complete(Unit)
-        log('I', TAG, "Session $sessionId authenticated peer=${peerHello.deviceName} (${peerHello.deviceId})")
+        log(
+            'I',
+            TAG,
+            "Session $sessionId authenticated peer=${peerHello.deviceName} (${peerHello.deviceId}) " +
+                "tls=${tlsProtocol ?: "none"} caps=${peerHello.caps}"
+        )
+        tryStartUdpMedia(negotiatedVersion, nonceA, nonceB, deviceIdA, deviceIdB)
         startPingAndStatsLoops()
+    }
+
+    private suspend fun tryStartUdpMedia(
+        negotiatedVersion: Int,
+        nonceA: ByteArray,
+        nonceB: ByteArray,
+        deviceIdA: String,
+        deviceIdB: String,
+    ) {
+        if (!enableUdpMedia || negotiatedVersion < 2 || !_peerCaps.contains("udp")) return
+        val peerIp = peerIpOverride?.takeIf { it.isNotBlank() } ?: transport.remoteIp?.takeIf { it.isNotBlank() } ?: return
+
+        resolvedPeerIp = peerIp
+        val keys = AuthHelper.deriveUdpKeys(secretBytes, nonceA, nonceB, deviceIdA, deviceIdB)
+        val (sendKey, recvKey) = if (role == SessionRole.INITIATOR) {
+            keys.keyAtoB to keys.keyBtoA
+        } else {
+            keys.keyBtoA to keys.keyAtoB
+        }
+        val udp = UdpMediaTransport(
+            sendKey = sendKey,
+            recvKey = recvKey,
+            sessionTag = keys.sessionTag,
+            preferredPort = preferredUdpPort,
+            onFrameReceived = { frame -> handleIncomingUdpFrame(frame) },
+            log = log,
+        )
+        udp.start()
+        udpTransport = udp
+        log('I', TAG, "Advertising UdpOffer(port=${udp.localPort}) to peer $peerIp")
+        sendControl(ControlMessage.UdpOffer(udp.localPort))
     }
 
     private suspend inline fun <reified T : ControlMessage> awaitHandshakeMessage(expected: String): T {
@@ -295,18 +364,25 @@ class ProtocolSession(
             while (isActive && !closed.get()) {
                 delay(rttLogIntervalMs)
                 val s = _rttStats.value
+                val udp = udpTransport
                 if (s.sampleCount60s > 0) {
+                    val udpInfo = if (udp != null) {
+                        " | UDP(ready=${udp.isReady} tx=${udp.txPackets} rx=${udp.rxPackets} drop=${udp.droppedPackets})"
+                    } else {
+                        ""
+                    }
                     log(
                         'I',
                         TAG,
                         String.format(
                             Locale.US,
-                            "RTT(60s n=%d): last=%.2fms ewma=%.2fms p50=%.2fms p95=%.2fms",
+                            "RTT(60s n=%d): last=%.2fms ewma=%.2fms p50=%.2fms p95=%.2fms%s",
                             s.sampleCount60s,
                             s.lastMs ?: 0.0,
                             s.ewmaMs ?: 0.0,
                             s.p50Ms ?: 0.0,
-                            s.p95Ms ?: 0.0
+                            s.p95Ms ?: 0.0,
+                            udpInfo
                         )
                     )
                 }
@@ -382,6 +458,12 @@ class ProtocolSession(
                         _rttStats.value = rttTracker.recordSample(rttMs)
                     }
                 }
+                is ControlMessage.UdpOffer -> {
+                    val ip = resolvedPeerIp
+                    if (!ip.isNullOrBlank()) {
+                        udpTransport?.setRemoteEndpoint(ip, msg.port)
+                    }
+                }
                 is ControlMessage.Bye -> {
                     log('I', TAG, "Received Bye from peer: ${msg.reason}")
                     close("peer_bye:${msg.reason}")
@@ -410,6 +492,13 @@ class ProtocolSession(
             }
             getOrCreateChannelFlow(frame.channel).tryEmit(frame)
         }
+    }
+
+    private fun handleIncomingUdpFrame(frame: Frame) {
+        if (closed.get() || _state.value !is SessionState.Authenticated) return
+        if (!isUdpEligibleChannel(frame.channel)) return
+        lastRxNs.set(System.nanoTime())
+        getOrCreateChannelFlow(frame.channel).tryEmit(frame)
     }
 
     private suspend fun writeLoop() {
@@ -461,9 +550,15 @@ class ProtocolSession(
         const val DEFAULT_RTT_LOG_INTERVAL_MS = 5_000L
         const val DEFAULT_READ_IDLE_TIMEOUT_MS = 4_000L
 
-        val DEFAULT_CAPS = listOf("mic", "pcAudio", "phoneAudio", "mouse", "keyboard")
+        val DEFAULT_CAPS = ProtocolConstants.DEFAULT_V2_CAPS
 
         fun isHighPriorityChannel(channel: Int): Boolean =
             channel == Channels.CONTROL || channel == Channels.MOUSE || channel == Channels.KEYBOARD
+
+        fun isUdpEligibleChannel(channel: Int): Boolean =
+            channel == Channels.MIC ||
+                channel == Channels.PC_AUDIO ||
+                channel == Channels.PHONE_AUDIO ||
+                channel == Channels.MOUSE
     }
 }

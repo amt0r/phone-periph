@@ -31,9 +31,14 @@ public sealed record SessionState(
 /// </summary>
 public interface ISession
 {
+    private static readonly IReadOnlySet<string> EmptyCaps = new HashSet<string>(StringComparer.Ordinal);
+
     string SessionId { get; }
     SessionState State { get; }
     RttStats RttStats { get; }
+    IReadOnlySet<string> PeerCaps => EmptyCaps;
+    bool IsUdpActive => false;
+    string? TlsProtocol => null;
     event Action<SessionState>? StateChanged;
     event Action<RttStats>? RttStatsChanged;
 

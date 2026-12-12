@@ -208,3 +208,12 @@ Validation log for real-device and OS-level assumptions on **OnePlus 11 (Android
   - **Screen-Lifecycle Auto-Start/Stop (`< 200 ms`):** PASS — entering `Air Mouse` or `Keyboard` starts the feature under `200 ms`, leaving stops it cleanly.
   - **Air Mouse:** PASS — `MouseFeature` gyroscope capture, hold-to-move, Left/Right buttons, scroll strip, 8 ms coalescing, axis mapping debug panel, and Windows `SendInput` relative movement + UIPI elevation logging all verified.
   - **Keyboard:** PASS — live `EditText` diffing, emoji surrogate pairs, special keys, sticky modifier toggles (`Ctrl+`/`Shift+`/`Alt+`/`Win+`), and standalone modifier taps (`Ctrl`/`Shift`/`Alt`/`Win`), plus automatic IME dismissal when leaving `KeyboardScreen` (commit `316aac9`).
+
+---
+
+## Stage 10 — Reverse TLS Connection, QR Pairing, Opus & Encrypted UDP
+
+- **Status:** Implemented protocol `v2` (`protocol-vectors/v2_vectors.json`), pinned ECDSA P-256 TLS (`:47801`), PC mDNS (`_phoneperiph-pc._tcp`), signed USB-tether wake beacons (`:47803`), QR pairing (`QRCoder` + `GmsBarcodeScanning` + Paste URI fallback), Concentus Opus (`kind = 1`, mono `32 kbps` / stereo `96 kbps`), and `AES-256-GCM` UDP media (`:47802`) with `FLAG_RELIABLE` mouse buttons and `ReplayWindow`.
+- **Host Unit Test Baseline:** *(verified locally; real-device OnePlus 11 <-> Windows 11 measurements pending human verification)*
+  - Windows `dotnet test windows\PcAgent.sln` & `dotnet build windows\PhonePeriph.sln` (including `V2ProtocolVectorsTests`, `TlsAndReverseConnectionTests`, `OpusAndUdpTests`).
+  - Android `:protocol:test`, `:app:testDebugUnitTest`, `:app:assembleDebug` (including `V2ProtocolVectorsTest`, `OpusAudioCodecTest`, `TlsAndUdpTest`).

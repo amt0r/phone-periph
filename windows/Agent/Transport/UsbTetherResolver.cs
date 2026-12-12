@@ -12,7 +12,8 @@ public sealed record NetworkInterfaceSnapshot(
     string Description,
     bool IsUp,
     bool IsLoopback,
-    IReadOnlyList<string> Ipv4Gateways);
+    IReadOnlyList<string> Ipv4Gateways,
+    IReadOnlyList<string>? Ipv4Addresses = null);
 
 /// <summary>
 /// Priority 1 resolver: enumerates UP network adapters whose description or name matches
@@ -149,6 +150,7 @@ public sealed class UsbTetherResolver : IEndpointResolver
             if (!isUp || isLoopback) continue;
 
             var gateways = new List<string>();
+            var unicasts = new List<string>();
             try
             {
                 var ipProps = nic.GetIPProperties();
@@ -162,6 +164,16 @@ public sealed class UsbTetherResolver : IEndpointResolver
                         gateways.Add(addr.ToString());
                     }
                 }
+                foreach (var uni in ipProps.UnicastAddresses)
+                {
+                    var addr = uni.Address;
+                    if (addr.AddressFamily == AddressFamily.InterNetwork &&
+                        !IPAddress.Any.Equals(addr) &&
+                        !IPAddress.Loopback.Equals(addr))
+                    {
+                        unicasts.Add(addr.ToString());
+                    }
+                }
             }
             catch
             {
@@ -173,7 +185,8 @@ public sealed class UsbTetherResolver : IEndpointResolver
                 Description: nic.Description,
                 IsUp: isUp,
                 IsLoopback: isLoopback,
-                Ipv4Gateways: gateways));
+                Ipv4Gateways: gateways,
+                Ipv4Addresses: unicasts));
         }
         return list;
     }

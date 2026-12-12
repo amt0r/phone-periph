@@ -23,6 +23,9 @@ interface Session {
     val sessionId: String
     val state: StateFlow<SessionState>
     val rttStats: StateFlow<RttStats>
+    val peerCaps: Set<String> get() = emptySet()
+    val isUdpActive: Boolean get() = false
+    val tlsProtocol: String? get() = null
 
     suspend fun sendFrame(frame: Frame)
     fun incomingFrames(channel: Int): Flow<Frame>

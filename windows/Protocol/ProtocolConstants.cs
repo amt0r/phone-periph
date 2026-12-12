@@ -5,7 +5,7 @@ namespace PhonePeriph.Protocol;
 /// </summary>
 public static class ProtocolConstants
 {
-    public const int ProtocolVersion = 1;
+    public const int ProtocolVersion = 2;
     public const int MinProtocolVersion = 1;
 
     public const int HeaderSize = 16;
@@ -15,11 +15,43 @@ public static class ProtocolConstants
     public const int SecretLength = 32;
     public const int AuthProofLength = 32;
     public const string AuthDomain = "phoneperiph-v1";
+    public const string UdpKdfDomain = "phoneperiph-udp-v2";
+    public const string UsbWakeMagic = "PPW2";
 
     /// <summary>Header flag bit 0: audio gap/silence marker (payload may be empty).</summary>
     public const ushort FlagGapOrSilence = 0x0001;
 
+    /// <summary>Header flag bit 1: sender hint to transmit frame over reliable TLS TCP instead of UDP.</summary>
+    public const ushort FlagReliable = 0x0002;
+
     public const int AudioFrameDurationMs = 20;
+
+    public const int DefaultLegacyPhonePort = 47800;
+    public const int DefaultPcTlsPort = 47801;
+    public const int DefaultUdpMediaPort = 47802;
+    public const int DefaultUsbWakePort = 47803;
+    public const int MaxUdpFrameBytes = 1200;
+
+    public static readonly IReadOnlyList<string> DefaultV2Caps =
+    [
+        "mic",
+        "pcAudio",
+        "phoneAudio",
+        "mouse",
+        "keyboard",
+        "opus",
+        "udp",
+        "tls",
+        "reverse"
+    ];
+}
+
+public static class FrameKinds
+{
+    public const byte Default = 0;
+    public const byte AudioOpus = 1;
+    public const byte UdpProbe = 2;
+    public const byte UdpProbeAck = 3;
 }
 
 /// <summary>

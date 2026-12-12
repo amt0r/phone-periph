@@ -88,6 +88,20 @@ public abstract record ControlMessage
 
     public sealed record Bye(string Reason = "") : ControlMessage;
 
+    public sealed record UdpOffer : ControlMessage
+    {
+        public int Port { get; }
+
+        public UdpOffer(int port)
+        {
+            if (port is < 1 or > 65535)
+            {
+                throw new ProtocolException($"UdpOffer port out of range: {port}");
+            }
+            Port = port;
+        }
+    }
+
     public sealed record Unknown(string Type) : ControlMessage;
 }
 
@@ -186,6 +200,7 @@ public static class ControlJson
                     UpdatedBy: RequireString(root, "updatedBy"),
                     Doc: RequireJsonObject(root, "doc")),
                 "Bye" => new ControlMessage.Bye(OptionalString(root, "reason") ?? ""),
+                "UdpOffer" => new ControlMessage.UdpOffer(RequireInt32(root, "port")),
                 _ => new ControlMessage.Unknown(type),
             };
         }
@@ -263,6 +278,11 @@ public static class ControlJson
                 case ControlMessage.Bye b:
                     writer.WriteString("t", "Bye");
                     writer.WriteString("reason", b.Reason);
+                    break;
+
+                case ControlMessage.UdpOffer uo:
+                    writer.WriteString("t", "UdpOffer");
+                    writer.WriteNumber("port", uo.Port);
                     break;
 
                 case ControlMessage.Unknown u:

@@ -289,8 +289,10 @@ public sealed class MouseFeature : IFeature
                 if (pps > 0)
                 {
                     idleSeconds = 0;
+                    string xport = session?.IsUdpActive == true ? "udp" : "tcp";
                     _logger.LogInformation(
-                        "Mouse(rx): pps={Pps} dx={Dx} dy={Dy} wheel={Wheel} buttons=0x{Mask:X2} oneWay={Avg}/{P95}ms (rtt/2={RttHalf}ms)",
+                        "Mouse(rx {Xport}): pps={Pps} dx={Dx} dy={Dy} wheel={Wheel} buttons=0x{Mask:X2} oneWay={Avg}/{P95}ms (rtt/2={RttHalf}ms)",
+                        xport,
                         pps,
                         sumDx,
                         sumDy,

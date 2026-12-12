@@ -71,6 +71,8 @@ dependencies {
 
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
+    implementation(libs.concentus)
+    implementation(libs.play.services.code.scanner)
 
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)

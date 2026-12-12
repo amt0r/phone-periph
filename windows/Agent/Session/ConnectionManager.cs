@@ -1,9 +1,13 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography.X509Certificates;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using PhonePeriph.Agent.Config;
 using PhonePeriph.Agent.Features;
+using PhonePeriph.Agent.Security;
 using PhonePeriph.Agent.Transport;
 using PhonePeriph.Protocol;
 
@@ -26,34 +30,64 @@ public sealed record ConnectionStatus(
     RttStats? RttStats = null,
     string? ResolverId = null,
     int? Priority = null,
-    string? TransportId = null);
+    string? TransportId = null,
+    string? TlsProtocol = null,
+    bool UdpActive = false);
 
 /// <summary>
-/// Manages automatic endpoint discovery (parallel staggered <see cref="IEndpointResolver"/> race),
-/// first-authenticated-wins selection, seamless higher-priority transport migration,
-/// OS <see cref="INetworkChangeMonitor"/> re-resolution, and reconnect backoff.
+/// Manages phone connections:
+/// - Stage 10 Reverse TLS mode (default): listens for inbound pinned TLS connections from the paired phone on `:47801`,
+///   advertises `_phoneperiph-pc._tcp` via mDNS, sends signed USB-tether wake beacons on `:47803`,
+///   and seamlessly hands over active sessions on Wi-Fi &lt;-&gt; USB transitions.
+/// - Legacy outbound mode (when `allowLegacyPlaintextOutbound = true` or in migration tests):
+///   races staggered `IEndpointResolver` endpoints.
 /// </summary>
 public sealed class ConnectionManager
 {
+    private sealed class IpAuthThrottle
+    {
+        public int Failures;
+        public long WindowStartTickMs;
+        public long BlockedUntilTickMs;
+    }
+
     private readonly AgentConfigStore _configStore;
     private readonly IFeatureRegistry _featureRegistry;
     private readonly FeatureOrchestrator? _orchestrator;
     private readonly Func<ITransport> _transportFactory;
     private readonly IReadOnlyList<IEndpointResolver> _resolvers;
     private readonly INetworkChangeMonitor _networkChangeMonitor;
+    private readonly TlsCertificateManager? _certManager;
+    private readonly PcMdnsAdvertiser? _pcMdnsAdvertiser;
     private readonly ILoggerFactory _loggerFactory;
     private readonly ILogger<ConnectionManager> _logger;
     private readonly TimeSpan _higherPriorityProbeInterval;
     private readonly TimeSpan _resolutionAttemptTimeout;
     private readonly TimeSpan _readIdleTimeout;
+    private readonly bool _enableReverseListener;
+    private readonly int? _listenPortOverride;
+    private readonly bool _enableUdpMedia;
+    private readonly int _preferredUdpPort;
+    private readonly bool _enableWakeBeacon;
 
     private readonly object _gate = new();
+    private readonly SemaphoreSlim _sessionTransitionGate = new(1, 1);
+    private readonly ConcurrentDictionary<string, IpAuthThrottle> _authThrottles = new(StringComparer.Ordinal);
+    private readonly SemaphoreSlim _probeSignal = new(0, 1);
+
     private ConnectionStatus _status = new(ConnectionState.Idle);
     private CancellationTokenSource? _loopCts;
     private Task? _loopTask;
     private CancellationTokenSource? _backoffCts;
     private bool _networkChangePending;
-    private readonly SemaphoreSlim _probeSignal = new(0, 1);
+
+    private TcpListener? _reverseListener;
+    private UsbWakeBeaconSender? _wakeSender;
+    private ProtocolSession? _activeReverseSession;
+    private Endpoint? _activeReverseEndpoint;
+    private CancellationTokenSource? _activeMonitorCts;
+
+    public int? ActiveListenPort => (_reverseListener?.LocalEndpoint as IPEndPoint)?.Port;
 
     [ActivatorUtilitiesConstructor]
     public ConnectionManager(
@@ -63,6 +97,8 @@ public sealed class ConnectionManager
         Func<ITransport> transportFactory,
         IEnumerable<IEndpointResolver> resolvers,
         INetworkChangeMonitor networkChangeMonitor,
+        TlsCertificateManager certManager,
+        PcMdnsAdvertiser pcMdnsAdvertiser,
         ILoggerFactory loggerFactory)
         : this(
             configStore,
@@ -74,7 +110,10 @@ public sealed class ConnectionManager
             higherPriorityProbeInterval: TimeSpan.FromSeconds(3),
             resolutionAttemptTimeout: TimeSpan.FromSeconds(10),
             readIdleTimeout: TimeSpan.FromSeconds(4),
-            orchestrator: orchestrator)
+            orchestrator: orchestrator,
+            certManager: certManager,
+            pcMdnsAdvertiser: pcMdnsAdvertiser,
+            enableReverseListener: true)
     {
     }
 
@@ -88,7 +127,14 @@ public sealed class ConnectionManager
         TimeSpan? higherPriorityProbeInterval = null,
         TimeSpan? resolutionAttemptTimeout = null,
         TimeSpan? readIdleTimeout = null,
-        FeatureOrchestrator? orchestrator = null)
+        FeatureOrchestrator? orchestrator = null,
+        TlsCertificateManager? certManager = null,
+        PcMdnsAdvertiser? pcMdnsAdvertiser = null,
+        bool enableReverseListener = false,
+        int? listenPortOverride = null,
+        bool enableUdpMedia = true,
+        int preferredUdpPort = ProtocolConstants.DefaultUdpMediaPort,
+        bool enableWakeBeacon = true)
     {
         _configStore = configStore;
         _featureRegistry = featureRegistry;
@@ -96,11 +142,18 @@ public sealed class ConnectionManager
         _transportFactory = transportFactory;
         _resolvers = resolvers.OrderBy(r => r.Priority).ThenBy(r => r.Id, StringComparer.Ordinal).ToList();
         _networkChangeMonitor = networkChangeMonitor;
+        _certManager = certManager;
+        _pcMdnsAdvertiser = pcMdnsAdvertiser;
         _loggerFactory = loggerFactory;
         _logger = loggerFactory.CreateLogger<ConnectionManager>();
         _higherPriorityProbeInterval = higherPriorityProbeInterval ?? TimeSpan.FromSeconds(3);
         _resolutionAttemptTimeout = resolutionAttemptTimeout ?? TimeSpan.FromSeconds(10);
         _readIdleTimeout = readIdleTimeout ?? TimeSpan.FromSeconds(4);
+        _enableReverseListener = enableReverseListener;
+        _listenPortOverride = listenPortOverride;
+        _enableUdpMedia = enableUdpMedia;
+        _preferredUdpPort = preferredUdpPort;
+        _enableWakeBeacon = enableWakeBeacon;
     }
 
     public ConnectionStatus Status
@@ -122,7 +175,7 @@ public sealed class ConnectionManager
             if (_loopTask is not null) return;
             _networkChangeMonitor.NetworkChanged += OnNetworkChanged;
             _loopCts = new CancellationTokenSource();
-            _loopTask = Task.Run(() => RunLoopAsync(_loopCts.Token));
+            _loopTask = Task.Run(() => RunMainAsync(_loopCts.Token));
         }
     }
 
@@ -139,6 +192,14 @@ public sealed class ConnectionManager
             _loopTask = null;
         }
 
+        try { _reverseListener?.Stop(); } catch { /* ignore */ }
+        _pcMdnsAdvertiser?.Stop();
+        if (_wakeSender is not null)
+        {
+            try { await _wakeSender.DisposeAsync().ConfigureAwait(false); } catch { /* ignore */ }
+            _wakeSender = null;
+        }
+
         if (cts is not null)
         {
             cts.Cancel();
@@ -148,6 +209,8 @@ public sealed class ConnectionManager
             }
             cts.Dispose();
         }
+
+        await CloseActiveReverseSessionAsync("agent_stopped").ConfigureAwait(false);
         SetStatus(ConnectionState.Idle, detail: "Stopped");
     }
 
@@ -165,7 +228,411 @@ public sealed class ConnectionManager
         try { backoffCts?.Cancel(); } catch (ObjectDisposedException) { /* ignore */ }
     }
 
-    private async Task RunLoopAsync(CancellationToken ct)
+    private async Task RunMainAsync(CancellationToken ct)
+    {
+        var config = await _configStore.LoadOrCreateAsync(ct).ConfigureAwait(false);
+        var tasks = new List<Task>();
+
+        if (_enableReverseListener && _certManager is not null)
+        {
+            tasks.Add(RunReverseTlsListenerLoopAsync(config, ct));
+        }
+
+        if (!_enableReverseListener || config.AllowLegacyPlaintextOutbound)
+        {
+            tasks.Add(RunLegacyOutboundLoopAsync(ct));
+        }
+
+        if (tasks.Count == 0)
+        {
+            return;
+        }
+
+        await Task.WhenAll(tasks).ConfigureAwait(false);
+    }
+
+    private async Task RunReverseTlsListenerLoopAsync(AgentConfigModel initialConfig, CancellationToken ct)
+    {
+        var cert = _certManager!.GetOrCreateCertificate(initialConfig.DeviceId);
+        int port = _listenPortOverride ?? initialConfig.ListenPort;
+
+        var listener = new TcpListener(IPAddress.Any, port);
+        listener.Server.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+        listener.Start();
+        _reverseListener = listener;
+
+        int boundPort = ((IPEndPoint)listener.LocalEndpoint).Port;
+        _logger.LogInformation(
+            "Reverse TLS listener bound on 0.0.0.0:{Port} (fp={Fp})",
+            boundPort,
+            TlsCertificateManager.ComputeFingerprintSha256Hex(cert)[..16]);
+
+        SetStatus(ConnectionState.Idle, detail: $"Listening TLS :{boundPort} (waiting for phone)");
+
+        if (_pcMdnsAdvertiser is not null)
+        {
+            await _pcMdnsAdvertiser.StartAsync(ct).ConfigureAwait(false);
+        }
+
+        if (_enableWakeBeacon)
+        {
+            _wakeSender = new UsbWakeBeaconSender(
+                _configStore,
+                _networkChangeMonitor,
+                isUsbSessionActive: () =>
+                {
+                    lock (_gate) return _activeReverseEndpoint?.ResolverId == "tls-usb";
+                },
+                logger: _loggerFactory.CreateLogger<UsbWakeBeaconSender>());
+            _wakeSender.Start();
+        }
+
+        var activeAcceptTasks = new ConcurrentDictionary<Task, byte>();
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                TcpClient client;
+                try
+                {
+                    client = await listener.AcceptTcpClientAsync(ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+                catch (SocketException) when (ct.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (ObjectDisposedException)
+                {
+                    break;
+                }
+
+                string remoteIp = (client.Client.RemoteEndPoint as IPEndPoint)?.Address.MapToIPv4IfMapped().ToString() ?? "unknown";
+                if (IsIpBlocked(remoteIp))
+                {
+                    _logger.LogWarning("Rate-limited inbound TLS connection from {RemoteIp}", remoteIp);
+                    try { client.Dispose(); } catch { /* ignore */ }
+                    continue;
+                }
+
+                var task = Task.Run(() => HandleInboundReverseClientAsync(client, cert, remoteIp, ct), CancellationToken.None);
+                activeAcceptTasks[task] = 0;
+                _ = task.ContinueWith(t => activeAcceptTasks.TryRemove(t, out _), TaskScheduler.Default);
+            }
+        }
+        finally
+        {
+            try { listener.Stop(); } catch { /* ignore */ }
+            _reverseListener = null;
+            if (!activeAcceptTasks.IsEmpty)
+            {
+                try { await Task.WhenAll(activeAcceptTasks.Keys).WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); } catch { /* ignore */ }
+            }
+        }
+    }
+
+    private async Task HandleInboundReverseClientAsync(
+        TcpClient client,
+        X509Certificate2 serverCert,
+        string remoteIp,
+        CancellationToken serviceCt)
+    {
+        var transport = new TlsTcpTransport();
+        ProtocolSession? candidateSession = null;
+
+        try
+        {
+            await transport.AcceptServerAsync(client, serverCert, serviceCt).ConfigureAwait(false);
+
+            var config = await _configStore.LoadOrCreateAsync(serviceCt).ConfigureAwait(false);
+            byte[] secretBytes = AuthHelper.DecodeSecretBase64(config.Secret.Trim());
+
+            candidateSession = new ProtocolSession(
+                transport: transport,
+                role: SessionRole.Responder,
+                localDeviceId: config.DeviceId,
+                localDeviceName: config.DeviceName,
+                secretBytes: secretBytes,
+                logger: _loggerFactory.CreateLogger<ProtocolSession>(),
+                readIdleTimeout: _readIdleTimeout,
+                enableUdpMedia: _enableUdpMedia && config.PreferUdpMedia,
+                preferredUdpPort: _preferredUdpPort);
+
+            bool authed = await candidateSession.StartAndAuthenticateAsync(serviceCt).ConfigureAwait(false);
+            if (!authed)
+            {
+                RecordAuthFailure(remoteIp);
+                await candidateSession.DisposeAsync().ConfigureAwait(false);
+                return;
+            }
+
+            ClearAuthFailures(remoteIp);
+
+            string localIp = transport.LocalIp ?? "unknown";
+            var usbAdapterIps = GetUsbAdapterIpv4Set(config.UsbInterfacePatterns);
+            bool isUsb = usbAdapterIps.Contains(localIp);
+            string resolverId = isUsb ? "tls-usb" : "tls-lan";
+            int priority = isUsb ? 1 : 3;
+
+            var endpoint = new Endpoint(
+                Host: remoteIp,
+                Port: ((IPEndPoint?)client.Client.RemoteEndPoint)?.Port ?? 0,
+                TransportId: TlsTcpTransport.TransportIdValue,
+                ResolverId: resolverId,
+                Priority: priority,
+                DeviceId: candidateSession.State.PeerDeviceId);
+
+            await ActivateReverseSessionAsync(endpoint, candidateSession, transport.TlsProtocol, serviceCt).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            if (candidateSession is not null) await candidateSession.DisposeAsync().ConfigureAwait(false);
+            else transport.Dispose();
+        }
+        catch (Exception ex)
+        {
+            RecordAuthFailure(remoteIp);
+            _logger.LogWarning("Inbound TLS handshake failed from {RemoteIp}: {Message}", remoteIp, ex.Message);
+            if (candidateSession is not null) await candidateSession.DisposeAsync().ConfigureAwait(false);
+            else transport.Dispose();
+        }
+    }
+
+    private async Task ActivateReverseSessionAsync(
+        Endpoint newEndpoint,
+        ProtocolSession newSession,
+        string? tlsProtocol,
+        CancellationToken ct)
+    {
+        await _sessionTransitionGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            ProtocolSession? oldSession;
+            Endpoint? oldEndpoint;
+            CancellationTokenSource? oldMonitorCts;
+
+            lock (_gate)
+            {
+                oldSession = _activeReverseSession;
+                oldEndpoint = _activeReverseEndpoint;
+                oldMonitorCts = _activeMonitorCts;
+                _activeReverseSession = newSession;
+                _activeReverseEndpoint = newEndpoint;
+                _activeMonitorCts = new CancellationTokenSource();
+            }
+
+            oldMonitorCts?.Cancel();
+            oldMonitorCts?.Dispose();
+
+            if (oldSession is not null)
+            {
+                if (_orchestrator is not null)
+                {
+                    await _orchestrator.OnSessionMigratedAsync(newSession, ct).ConfigureAwait(false);
+                }
+                else
+                {
+                    await _featureRegistry.MigrateAllAsync(newSession, ct).ConfigureAwait(false);
+                }
+                try
+                {
+                    await oldSession.SendByeAndCloseAsync("replaced_by_new_session", CancellationToken.None).ConfigureAwait(false);
+                    await oldSession.DisposeAsync().ConfigureAwait(false);
+                }
+                catch { /* ignore */ }
+                _logger.LogInformation(
+                    "Reverse TLS handover: {OldTransport}({OldHost}) -> {NewTransport}({NewHost}) [{Tls}]",
+                    oldEndpoint?.ResolverId ?? "tls",
+                    oldEndpoint?.Host ?? "?",
+                    newEndpoint.ResolverId ?? "tls",
+                    newEndpoint.Host,
+                    tlsProtocol ?? "TLS");
+            }
+            else
+            {
+                if (_orchestrator is not null)
+                {
+                    await _orchestrator.OnSessionConnectedAsync(newSession, ct).ConfigureAwait(false);
+                }
+                else
+                {
+                    await _featureRegistry.StartAllAsync(newSession, ct).ConfigureAwait(false);
+                }
+                _logger.LogInformation(
+                    "Phone connected via reverse {Resolver} ({Host}, tls={Tls}, peer={PeerName})",
+                    newEndpoint.ResolverId ?? "tls",
+                    newEndpoint.Host,
+                    tlsProtocol ?? "TLS",
+                    newSession.State.PeerName ?? "Phone");
+            }
+
+            await SaveLastKnownSafelyAsync(newEndpoint, newSession.State.PeerDeviceId, ct).ConfigureAwait(false);
+
+            string peerName = newSession.State.PeerName ?? "Phone";
+            string label = $"{newEndpoint.ResolverId ?? "tls"} ({newEndpoint.Host})";
+            AttachStatusTracking(newSession, newEndpoint, peerName, $"Connected via {label}");
+            SetStatus(
+                ConnectionState.Connected,
+                newEndpoint.Host,
+                peerName,
+                $"Connected via {label}",
+                newSession.RttStats,
+                newEndpoint.ResolverId,
+                newEndpoint.Priority,
+                newEndpoint.TransportId,
+                tlsProtocol,
+                newSession.IsUdpActive);
+
+            CancellationToken monitorToken;
+            lock (_gate) monitorToken = _activeMonitorCts!.Token;
+            _ = Task.Run(() => MonitorReverseSessionCompletionAsync(newSession, monitorToken), CancellationToken.None);
+        }
+        finally
+        {
+            _sessionTransitionGate.Release();
+        }
+    }
+
+    private async Task MonitorReverseSessionCompletionAsync(ProtocolSession session, CancellationToken ct)
+    {
+        try
+        {
+            await session.Completion.WaitAsync(ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        catch { /* ignore */ }
+
+        await _sessionTransitionGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+        try
+        {
+            bool isStillActive;
+            lock (_gate)
+            {
+                isStillActive = ReferenceEquals(_activeReverseSession, session);
+                if (isStillActive)
+                {
+                    _activeReverseSession = null;
+                    _activeReverseEndpoint = null;
+                    _activeMonitorCts?.Dispose();
+                    _activeMonitorCts = null;
+                }
+            }
+
+            if (!isStillActive) return;
+
+            if (_orchestrator is not null)
+            {
+                await _orchestrator.OnSessionDisconnectedAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+            else
+            {
+                await _featureRegistry.StopAllAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+            await session.DisposeAsync().ConfigureAwait(false);
+
+            int? listenPort = ActiveListenPort;
+            SetStatus(ConnectionState.Idle, detail: listenPort is int p ? $"Listening TLS :{p} (waiting for phone)" : "Disconnected");
+        }
+        finally
+        {
+            _sessionTransitionGate.Release();
+        }
+    }
+
+    private async Task CloseActiveReverseSessionAsync(string reason)
+    {
+        await _sessionTransitionGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+        try
+        {
+            ProtocolSession? session;
+            CancellationTokenSource? monCts;
+            lock (_gate)
+            {
+                session = _activeReverseSession;
+                _activeReverseSession = null;
+                _activeReverseEndpoint = null;
+                monCts = _activeMonitorCts;
+                _activeMonitorCts = null;
+            }
+            monCts?.Cancel();
+            monCts?.Dispose();
+
+            if (session is not null)
+            {
+                if (_orchestrator is not null)
+                {
+                    await _orchestrator.OnSessionDisconnectedAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+                else
+                {
+                    await _featureRegistry.StopAllAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+                await session.SendByeAndCloseAsync(reason, CancellationToken.None).ConfigureAwait(false);
+                await session.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            _sessionTransitionGate.Release();
+        }
+    }
+
+    private bool IsIpBlocked(string ip)
+    {
+        if (!_authThrottles.TryGetValue(ip, out var entry)) return false;
+        long now = Environment.TickCount64;
+        return entry.BlockedUntilTickMs > now;
+    }
+
+    private void RecordAuthFailure(string ip)
+    {
+        long now = Environment.TickCount64;
+        var entry = _authThrottles.GetOrAdd(ip, _ => new IpAuthThrottle { WindowStartTickMs = now });
+        lock (entry)
+        {
+            if (now - entry.WindowStartTickMs > 60_000)
+            {
+                entry.WindowStartTickMs = now;
+                entry.Failures = 0;
+            }
+            entry.Failures++;
+            if (entry.Failures >= 5)
+            {
+                entry.BlockedUntilTickMs = now + 15_000;
+                entry.Failures = 0;
+                _logger.LogWarning("Rate-limiting IP {Ip} for 15s after repeated TLS/auth failures", ip);
+            }
+        }
+    }
+
+    private void ClearAuthFailures(string ip) => _authThrottles.TryRemove(ip, out _);
+
+    private static HashSet<string> GetUsbAdapterIpv4Set(IReadOnlyList<string> patterns)
+    {
+        var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var nic in UsbTetherResolver.EnumerateSystemInterfaces())
+        {
+            if (!nic.IsUp || nic.IsLoopback) continue;
+            bool matches = patterns.Any(p =>
+                !string.IsNullOrWhiteSpace(p) &&
+                (nic.Description.Contains(p, StringComparison.OrdinalIgnoreCase) ||
+                 nic.Name.Contains(p, StringComparison.OrdinalIgnoreCase)));
+            if (!matches || nic.Ipv4Addresses is null) continue;
+            foreach (string ip in nic.Ipv4Addresses)
+            {
+                result.Add(ip);
+            }
+        }
+        return result;
+    }
+
+    private async Task RunLegacyOutboundLoopAsync(CancellationToken ct)
     {
         TimeSpan backoff = TimeSpan.FromSeconds(1);
         TimeSpan maxBackoff = TimeSpan.FromSeconds(5);
@@ -272,9 +739,10 @@ public sealed class ConnectionManager
                     $"Connected via {label}",
                     resolverId: currentEndpoint.ResolverId,
                     priority: currentEndpoint.Priority,
-                    transportId: currentEndpoint.TransportId);
+                    transportId: currentEndpoint.TransportId,
+                    tlsProtocol: currentSession.TlsProtocol,
+                    udpActive: currentSession.IsUdpActive);
 
-                // Stay connected, monitoring session completion + higher-priority endpoint migration.
                 int minResolverPriority = _resolvers[0].Priority;
                 while (!ct.IsCancellationRequested)
                 {
@@ -325,7 +793,7 @@ public sealed class ConnectionManager
                             .ConfigureAwait(false);
                         await oldSession.DisposeAsync().ConfigureAwait(false);
                     }
-                    catch { /* ignore old session cleanup errors */ }
+                    catch { /* ignore */ }
 
                     string newPeerName = newSession.State.PeerName ?? "Phone";
                     string newLabel = $"{newEndpoint.ResolverId ?? newEndpoint.TransportId} ({newEndpoint.Host}:{newEndpoint.Port})";
@@ -338,7 +806,9 @@ public sealed class ConnectionManager
                         newSession.RttStats,
                         newEndpoint.ResolverId,
                         newEndpoint.Priority,
-                        newEndpoint.TransportId);
+                        newEndpoint.TransportId,
+                        newSession.TlsProtocol,
+                        newSession.IsUdpActive);
 
                     _logger.LogInformation(
                         "Migrated session {OldTransport}({OldHost}) -> {NewTransport}({NewHost}) in {ElapsedMs}ms",
@@ -443,7 +913,9 @@ public sealed class ConnectionManager
                     localDeviceName: config.DeviceName,
                     secretBytes: secretBytes,
                     logger: _loggerFactory.CreateLogger<ProtocolSession>(),
-                    readIdleTimeout: _readIdleTimeout);
+                    readIdleTimeout: _readIdleTimeout,
+                    enableUdpMedia: _enableUdpMedia && config.PreferUdpMedia,
+                    preferredUdpPort: _preferredUdpPort);
 
                 bool authed = await session.StartAndAuthenticateAsync(raceCts.Token).ConfigureAwait(false);
                 if (!authed)
@@ -599,7 +1071,9 @@ public sealed class ConnectionManager
                         localDeviceName: config.DeviceName,
                         secretBytes: secretBytes,
                         logger: _loggerFactory.CreateLogger<ProtocolSession>(),
-                        readIdleTimeout: _readIdleTimeout);
+                        readIdleTimeout: _readIdleTimeout,
+                        enableUdpMedia: _enableUdpMedia && config.PreferUdpMedia,
+                        preferredUdpPort: _preferredUdpPort);
 
                     bool authed = await session.StartAndAuthenticateAsync(ct).ConfigureAwait(false);
                     if (!authed)
@@ -644,7 +1118,9 @@ public sealed class ConnectionManager
                     stats,
                     endpoint.ResolverId,
                     endpoint.Priority,
-                    endpoint.TransportId);
+                    endpoint.TransportId,
+                    session.TlsProtocol,
+                    session.IsUdpActive);
             }
         };
     }
@@ -733,8 +1209,12 @@ public sealed class ConnectionManager
         RttStats? rttStats = null,
         string? resolverId = null,
         int? priority = null,
-        string? transportId = null)
+        string? transportId = null,
+        string? tlsProtocol = null,
+        bool udpActive = false)
     {
-        Status = new ConnectionStatus(state, phoneHost, peerName, detail, rttStats, resolverId, priority, transportId);
+        Status = new ConnectionStatus(
+            state, phoneHost, peerName, detail, rttStats,
+            resolverId, priority, transportId, tlsProtocol, udpActive);
     }
 }

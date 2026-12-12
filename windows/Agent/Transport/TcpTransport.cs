@@ -20,6 +20,28 @@ public sealed class TcpTransport : ITransport, IDisposable
 
     public string Id => TransportId;
 
+    public string? RemoteIp
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return (_client?.Client.RemoteEndPoint as System.Net.IPEndPoint)?.Address.MapToIPv4IfMapped().ToString();
+            }
+        }
+    }
+
+    public string? LocalIp
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return (_client?.Client.LocalEndPoint as System.Net.IPEndPoint)?.Address.MapToIPv4IfMapped().ToString();
+            }
+        }
+    }
+
     public TransportState State
     {
         get { lock (_gate) return _state; }
@@ -140,4 +162,10 @@ public sealed class TcpTransport : ITransport, IDisposable
             return _stream ?? throw new IOException("TcpTransport is not open.");
         }
     }
+}
+
+internal static class IpAddressExtensions
+{
+    public static System.Net.IPAddress MapToIPv4IfMapped(this System.Net.IPAddress addr) =>
+        addr.IsIPv4MappedToIPv6 ? addr.MapToIPv4() : addr;
 }

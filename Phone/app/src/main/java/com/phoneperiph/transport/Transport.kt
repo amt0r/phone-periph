@@ -22,6 +22,9 @@ data class Endpoint(
 interface Transport {
     val id: String
     val state: StateFlow<TransportState>
+    val remoteIp: String? get() = null
+    val localIp: String? get() = null
+    val tlsProtocol: String? get() = null
 
     suspend fun open(endpoint: Endpoint)
     suspend fun read(buffer: ByteArray, offset: Int = 0, length: Int = buffer.size): Int

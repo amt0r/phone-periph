@@ -37,11 +37,14 @@ public sealed class PcAudioFeature : IFeature
     private CancellationTokenSource? _streamCts;
     private Task? _pumpTask;
     private Task? _statsTask;
+    private OpusAudioCodec? _opusCodec;
 
     private volatile bool _streaming;
     private bool _excludeSelfProcess;
     private long _audioFramesSentThisSec;
     private long _gapFramesSentThisSec;
+    private long _txWireBytesThisSec;
+    private string _lastCodecTag = Pcm16AudioCodec.CodecId;
     private double _lastOutputDbfs = AudioLevelMeter.MinDbfs;
 
     [DllImport("winmm.dll", ExactSpelling = true)]
@@ -167,7 +170,10 @@ public sealed class PcAudioFeature : IFeature
         ClearTxQueue();
         Interlocked.Exchange(ref _audioFramesSentThisSec, 0);
         Interlocked.Exchange(ref _gapFramesSentThisSec, 0);
+        Interlocked.Exchange(ref _txWireBytesThisSec, 0);
+        _lastCodecTag = Pcm16AudioCodec.CodecId;
         Volatile.Write(ref _lastOutputDbfs, AudioLevelMeter.MinDbfs);
+        _opusCodec ??= OpusAudioCodec.CreateForStereoAudio();
 
         _loopbackSource.FrameAvailable += OnLoopbackFrameAvailable;
         try
@@ -255,6 +261,13 @@ public sealed class PcAudioFeature : IFeature
 
             try { await _loopbackSource.StopAsync(ct).ConfigureAwait(false); } catch { /* ignore */ }
             ClearTxQueue();
+            OpusAudioCodec? codecToDispose;
+            lock (_gate)
+            {
+                codecToDispose = _opusCodec;
+                _opusCodec = null;
+            }
+            codecToDispose?.Dispose();
             _logger.LogInformation("PcAudioFeature stopped");
         }
 
@@ -299,12 +312,19 @@ public sealed class PcAudioFeature : IFeature
                 Frame frame;
                 if (_txQueue.TryDequeue(out byte[]? pcmFrame))
                 {
+                    var opus = _opusCodec;
+                    bool useOpus = opus is not null && session.PeerCaps.Contains(OpusAudioCodec.CodecId);
+                    byte[] payload = useOpus ? opus!.EncodePcmBytes(pcmFrame) : pcmFrame;
+                    byte kind = useOpus ? FrameKinds.AudioOpus : FrameKinds.Default;
+                    _lastCodecTag = useOpus ? OpusAudioCodec.CodecId : Pcm16AudioCodec.CodecId;
+                    Interlocked.Add(ref _txWireBytesThisSec, payload.Length);
+
                     frame = new Frame(
                         channel: Channels.PcAudio,
-                        kind: 0,
+                        kind: kind,
                         flags: 0,
                         timestampUs: timestampUs,
-                        payload: pcmFrame);
+                        payload: payload);
                     Interlocked.Increment(ref _audioFramesSentThisSec);
                 }
                 else
@@ -347,12 +367,20 @@ public sealed class PcAudioFeature : IFeature
 
                 long audioFrames = Interlocked.Exchange(ref _audioFramesSentThisSec, 0);
                 long gapFrames = Interlocked.Exchange(ref _gapFramesSentThisSec, 0);
+                long wireBytes = Interlocked.Exchange(ref _txWireBytesThisSec, 0);
+                double kbps = wireBytes * 8.0 / 1000.0;
                 double dbfs = Volatile.Read(ref _lastOutputDbfs);
                 string bar = AudioLevelMeter.FormatBar(dbfs);
                 string devName = _loopbackSource.CurrentDeviceName ?? "<none>";
+                ISession? session;
+                lock (_gate) session = _session;
+                string xport = session?.IsUdpActive == true ? "udp" : "tcp";
 
                 _logger.LogInformation(
-                    "PcAudio(tx): fps={Total} audio={Audio} gap={Gap} q={QueueDepth} device='{Device}' rms={Dbfs:F1}dBFS {Bar}",
+                    "PcAudio(tx {Codec}/{Xport} {Kbps:F1}kbps): fps={Total} audio={Audio} gap={Gap} q={QueueDepth} device='{Device}' rms={Dbfs:F1}dBFS {Bar}",
+                    _lastCodecTag,
+                    xport,
+                    kbps,
                     audioFrames + gapFrames,
                     audioFrames,
                     gapFrames,

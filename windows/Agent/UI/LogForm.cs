@@ -14,6 +14,7 @@ public sealed class LogForm : Form
     private readonly AgentConfigStore _configStore;
     private readonly ConnectionManager _connectionManager;
     private readonly FeatureOrchestrator _orchestrator;
+    private readonly QrPairingForm _qrPairingForm;
     private readonly ILogger<LogForm> _logger;
 
     private readonly Label _statusLabel;
@@ -36,12 +37,14 @@ public sealed class LogForm : Form
         AgentConfigStore configStore,
         ConnectionManager connectionManager,
         FeatureOrchestrator orchestrator,
+        QrPairingForm qrPairingForm,
         ILogger<LogForm> logger)
     {
         _logBuffer = logBuffer;
         _configStore = configStore;
         _connectionManager = connectionManager;
         _orchestrator = orchestrator;
+        _qrPairingForm = qrPairingForm;
         _logger = logger;
 
         Text = "PhonePeriph Agent — Log & Settings";
@@ -191,10 +194,24 @@ public sealed class LogForm : Form
             _ = RunSettingsUpdateAsync(() => _orchestrator.SetMouseDeadzoneAsync(dz));
         };
 
+        var pairQrButton = new Button
+        {
+            Text = "Pair Phone (QR)",
+            AutoSize = true,
+            Margin = new Padding(16, 2, 0, 0)
+        };
+        pairQrButton.Click += (_, _) =>
+        {
+            if (!_qrPairingForm.Visible) _qrPairingForm.Show();
+            if (_qrPairingForm.WindowState == FormWindowState.Minimized) _qrPairingForm.WindowState = FormWindowState.Normal;
+            _qrPairingForm.Activate();
+        };
+
         mouseBar.Controls.Add(sensLabel);
         mouseBar.Controls.Add(_mouseSensitivityNumeric);
         mouseBar.Controls.Add(deadzoneLabel);
         mouseBar.Controls.Add(_mouseDeadzoneNumeric);
+        mouseBar.Controls.Add(pairQrButton);
         stack.Controls.Add(mouseBar);
 
         if (!string.IsNullOrEmpty(_configStore.FirstRunSecret))
@@ -335,12 +352,15 @@ public sealed class LogForm : Form
                 ? (string.IsNullOrWhiteSpace(cfg.PhoneHost) ? "(auto)" : cfg.PhoneHost)
                 : cfg.LastKnownHost);
             var transport = st.ResolverId ?? st.TransportId ?? "none";
+            var secTag = st.TlsProtocol is not null
+                ? $"{st.TlsProtocol}{(st.UdpActive ? "+UDP" : "")}"
+                : "unencrypted";
             var settings = _orchestrator.CurrentSettings;
             string shortBy = string.IsNullOrWhiteSpace(settings.UpdatedBy)
                 ? "none"
                 : (settings.UpdatedBy.Length <= 12 ? settings.UpdatedBy : settings.UpdatedBy[..12]);
             _statusLabel.Text =
-                $"State: {st.State} [{transport}]  |  Host: {host}  |  Name: {cfg.DeviceName}  |  Settings v{settings.Version} (by {shortBy})";
+                $"State: {st.State} [{transport}/{secTag}]  |  Host: {host}  |  Name: {cfg.DeviceName}  |  Settings v{settings.Version} (by {shortBy})";
             UpdateFeaturesLabel();
         }
         catch (Exception ex)

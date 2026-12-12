@@ -1,5 +1,7 @@
 package com.phoneperiph.data
 
+import com.phoneperiph.protocol.PairingPayload
+import com.phoneperiph.protocol.ProtocolConstants
 import com.phoneperiph.protocol.SettingsDocument
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -25,7 +27,13 @@ interface SettingsStore {
 data class LocalAppConfig(
     val host: String = "",
     val autoStartOnBoot: Boolean = true,
-    val deviceId: String = ""
+    val deviceId: String = "",
+    val pcPort: Int = ProtocolConstants.DEFAULT_PC_TLS_PORT,
+    val pcHosts: List<String> = emptyList(),
+    val pinnedCertFingerprint: String = "",
+    val pcDeviceId: String = "",
+    val pcName: String = "",
+    val allowLegacyPlaintext: Boolean = false
 )
 
 @Singleton
@@ -109,9 +117,111 @@ class LinkConfigRepository @Inject constructor(
 
     fun observeDefaultDevice(): Flow<PairedDevice?> = pairedDeviceDao.observeById(DEFAULT_DEVICE_ID)
 
+    fun observeLocalAppConfig(): Flow<LocalAppConfig> = settingsStore.settings.map { entity ->
+        if (entity == null) {
+            LocalAppConfig()
+        } else {
+            runCatching { jsonFormat.decodeFromString<LocalAppConfig>(entity.json) }
+                .getOrDefault(LocalAppConfig())
+        }
+    }
+
     fun observeRecentSessions(limit: Int = 20): Flow<List<SessionLog>> = sessionLogDao.observeRecent(limit)
 
     suspend fun getDefaultDevice(): PairedDevice? = pairedDeviceDao.getById(DEFAULT_DEVICE_ID)
+
+    suspend fun getLocalAppConfig(): LocalAppConfig {
+        val current = settingsStore.getSettings()
+        return runCatching {
+            jsonFormat.decodeFromString<LocalAppConfig>(current.json)
+        }.getOrDefault(LocalAppConfig())
+    }
+
+    suspend fun savePairingPayload(payload: PairingPayload) {
+        val existing = pairedDeviceDao.getById(DEFAULT_DEVICE_ID)
+        val updated = PairedDevice(
+            id = DEFAULT_DEVICE_ID,
+            name = payload.deviceName,
+            secret = payload.secretBase64,
+            lastEndpoint = payload.host,
+            lastTransport = existing?.lastTransport ?: "tls",
+            lastSeen = System.currentTimeMillis()
+        )
+        pairedDeviceDao.upsert(updated)
+
+        val currentSettings = settingsStore.getSettings()
+        val parsed = runCatching {
+            jsonFormat.decodeFromString<LocalAppConfig>(currentSettings.json)
+        }.getOrDefault(LocalAppConfig())
+        val nextConfig = parsed.copy(
+            host = payload.host,
+            pcPort = payload.port,
+            pcHosts = payload.allCandidateHosts,
+            pinnedCertFingerprint = payload.normalizedFingerprint,
+            pcDeviceId = payload.deviceId,
+            pcName = payload.deviceName
+        )
+        settingsStore.saveSettings(
+            version = currentSettings.version + 1L,
+            json = jsonFormat.encodeToString(nextConfig)
+        )
+        logBuffer.i(
+            TAG,
+            "Saved QR pairing for PC '${payload.deviceName}' (pin=${payload.normalizedFingerprint.take(12)}..., hosts=${payload.allCandidateHosts}:${payload.port})"
+        )
+    }
+
+    suspend fun clearPairing() {
+        val existing = pairedDeviceDao.getById(DEFAULT_DEVICE_ID)
+        if (existing != null) {
+            pairedDeviceDao.upsert(
+                existing.copy(
+                    secret = "",
+                    lastEndpoint = "",
+                    lastTransport = "none",
+                    lastSeen = System.currentTimeMillis()
+                )
+            )
+        }
+        val currentSettings = settingsStore.getSettings()
+        val parsed = runCatching {
+            jsonFormat.decodeFromString<LocalAppConfig>(currentSettings.json)
+        }.getOrDefault(LocalAppConfig())
+        settingsStore.saveSettings(
+            version = currentSettings.version + 1L,
+            json = jsonFormat.encodeToString(
+                parsed.copy(
+                    host = "",
+                    pcHosts = emptyList(),
+                    pinnedCertFingerprint = "",
+                    pcDeviceId = "",
+                    pcName = ""
+                )
+            )
+        )
+        logBuffer.i(TAG, "Cleared PC pairing config and TLS pin")
+    }
+
+    suspend fun saveLastSuccessfulPcHost(host: String) {
+        val normalized = host.trim()
+        if (normalized.isEmpty()) return
+        val currentSettings = settingsStore.getSettings()
+        val parsed = runCatching {
+            jsonFormat.decodeFromString<LocalAppConfig>(currentSettings.json)
+        }.getOrDefault(LocalAppConfig())
+        val reordered = buildList {
+            add(normalized)
+            for (h in parsed.pcHosts) {
+                if (!h.equals(normalized, ignoreCase = true)) add(h)
+            }
+        }
+        if (parsed.host != normalized || parsed.pcHosts != reordered) {
+            settingsStore.saveSettings(
+                version = currentSettings.version + 1L,
+                json = jsonFormat.encodeToString(parsed.copy(host = normalized, pcHosts = reordered))
+            )
+        }
+    }
 
     suspend fun saveHostAndSecret(host: String, secret: String) {
         val existing = pairedDeviceDao.getById(DEFAULT_DEVICE_ID)

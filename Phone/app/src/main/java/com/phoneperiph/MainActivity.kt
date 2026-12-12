@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -35,6 +36,10 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -147,6 +152,31 @@ private fun MainScreen(
 
     var currentScreen by remember { mutableStateOf(AppScreen.HOME) }
     var mediaProjectionPromptInFlight by remember { mutableStateOf(false) }
+    var showPasteUriDialog by remember { mutableStateOf(false) }
+    var pasteUriText by remember { mutableStateOf("") }
+
+    val startQrScan: () -> Unit = {
+        val options = GmsBarcodeScannerOptions.Builder()
+            .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+            .enableAutoZoom()
+            .build()
+        val scanner = GmsBarcodeScanning.getClient(context, options)
+        scanner.startScan()
+            .addOnSuccessListener { barcode ->
+                val raw = barcode.rawValue
+                if (!raw.isNullOrBlank()) {
+                    viewModel.onPairingUriScanned(raw)
+                } else {
+                    viewModel.onQrScanError("Empty QR payload")
+                }
+            }
+            .addOnCanceledListener {
+                viewModel.onQrScanCancelled()
+            }
+            .addOnFailureListener { err ->
+                viewModel.onQrScanError(err.localizedMessage ?: err.javaClass.simpleName)
+            }
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -236,6 +266,12 @@ private fun MainScreen(
                     onOpenKeyboard = { currentScreen = AppScreen.KEYBOARD },
                     onResolveUserAction = handleUserAction,
                     onRefreshInterfaces = viewModel::refreshNetworkInterfaces,
+                    onScanQr = startQrScan,
+                    onOpenPasteUri = {
+                        pasteUriText = ""
+                        showPasteUriDialog = true
+                    },
+                    onClearPairing = viewModel::clearPairing,
                     onOpenBatterySettings = {
                         val appInfoIntent = Intent(
                             Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
@@ -297,6 +333,41 @@ private fun MainScreen(
             }
         }
     }
+
+    if (showPasteUriDialog) {
+        AlertDialog(
+            onDismissRequest = { showPasteUriDialog = false },
+            title = { Text("Paste Pairing URI") },
+            text = {
+                OutlinedTextField(
+                    value = pasteUriText,
+                    onValueChange = { pasteUriText = it },
+                    label = { Text("phoneperiph://pair?...") },
+                    singleLine = false,
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val trimmed = pasteUriText.trim()
+                        showPasteUriDialog = false
+                        if (trimmed.isNotEmpty()) {
+                            viewModel.onPairingUriScanned(trimmed)
+                        }
+                    }
+                ) {
+                    Text("Pair")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPasteUriDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -317,6 +388,9 @@ private fun MainContent(
     onOpenKeyboard: () -> Unit,
     onResolveUserAction: (String, UserActionReason) -> Unit,
     onRefreshInterfaces: () -> Unit,
+    onScanQr: () -> Unit,
+    onOpenPasteUri: () -> Unit,
+    onClearPairing: () -> Unit,
     onOpenBatterySettings: () -> Unit
 ) {
     val featuresSummary = if (state.featureStates.isEmpty()) {
@@ -340,16 +414,29 @@ private fun MainContent(
 
     val settings = state.settings
     val shortUpdatedBy = settings.updatedBy.ifBlank { "none" }.take(12)
+    val pinShort = state.serviceStatus.pinnedFingerprintShort
+        ?: state.pairingConfig.pinnedCertFingerprint.takeIf { it.isNotBlank() }?.take(12)
+        ?: "none"
+    val modeLabel = if (state.serviceStatus.running) {
+        state.serviceStatus.connectionMode
+    } else if (state.pairingConfig.pinnedCertFingerprint.isNotBlank()) {
+        "Paired (${state.pairingConfig.pcName.ifBlank { "PC" }})"
+    } else {
+        "Unpaired"
+    }
     val statusText = buildString {
         append(if (state.serviceStatus.running) "Service: RUNNING" else "Service: STOPPED")
         state.serviceStatus.listeningPort?.let { append(" (:$it)") }
+        append(" | Mode: $modeLabel")
         append(" | FGS: ${state.serviceStatus.fgsType}")
         append(" | Uptime: ${state.serviceStatus.uptimeSeconds}s")
         append("\n")
         append("Session: $sessionSummary")
         state.serviceStatus.activeTransport?.let { append(" | Transport: $it") }
         append("\n")
-        append("mDNS: ${state.serviceStatus.mdnsServiceName ?: "inactive"} | RTT(60s): $rttSummary")
+        append("TLS: ${state.serviceStatus.tlsProtocol ?: "none"} (pin=$pinShort)")
+        append(" | UDP: ${if (state.serviceStatus.udpActive) "ready" else "off"}")
+        append(" | RTT(60s): $rttSummary")
         append("\n")
         append("IPs: $ifaceSummary")
         append("\n")
@@ -445,6 +532,41 @@ private fun MainContent(
             )
 
             // HID Screens (auto-start mouse/keyboard feature via screen lifecycle)
+            // QR Pairing + Paste URI + Clear Pairing
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = onScanQr,
+                    modifier = Modifier.weight(1.4f)
+                ) {
+                    Text("Scan QR to Pair", fontSize = 12.sp)
+                }
+                OutlinedButton(
+                    onClick = onOpenPasteUri,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Paste URI", fontSize = 12.sp)
+                }
+                if (state.pairingConfig.pinnedCertFingerprint.isNotBlank()) {
+                    OutlinedButton(
+                        onClick = onClearPairing,
+                        modifier = Modifier.weight(0.9f)
+                    ) {
+                        Text("Unpair", fontSize = 12.sp)
+                    }
+                }
+            }
+
+            state.pairingMessage?.let { msg ->
+                Text(
+                    text = msg,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -464,6 +586,41 @@ private fun MainContent(
             }
 
             // Mouse numeric fields
+            // QR Pairing + Paste URI + Clear Pairing
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = onScanQr,
+                    modifier = Modifier.weight(1.4f)
+                ) {
+                    Text("Scan QR to Pair", fontSize = 12.sp)
+                }
+                OutlinedButton(
+                    onClick = onOpenPasteUri,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Paste URI", fontSize = 12.sp)
+                }
+                if (state.pairingConfig.pinnedCertFingerprint.isNotBlank()) {
+                    OutlinedButton(
+                        onClick = onClearPairing,
+                        modifier = Modifier.weight(0.9f)
+                    ) {
+                        Text("Unpair", fontSize = 12.sp)
+                    }
+                }
+            }
+
+            state.pairingMessage?.let { msg ->
+                Text(
+                    text = msg,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -479,6 +636,41 @@ private fun MainContent(
                     value = settings.mouseDeadzone,
                     onValueCommit = onMouseDeadzoneChange,
                     modifier = Modifier.weight(1f)
+                )
+            }
+
+            // QR Pairing + Paste URI + Clear Pairing
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = onScanQr,
+                    modifier = Modifier.weight(1.4f)
+                ) {
+                    Text("Scan QR to Pair", fontSize = 12.sp)
+                }
+                OutlinedButton(
+                    onClick = onOpenPasteUri,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Paste URI", fontSize = 12.sp)
+                }
+                if (state.pairingConfig.pinnedCertFingerprint.isNotBlank()) {
+                    OutlinedButton(
+                        onClick = onClearPairing,
+                        modifier = Modifier.weight(0.9f)
+                    ) {
+                        Text("Unpair", fontSize = 12.sp)
+                    }
+                }
+            }
+
+            state.pairingMessage?.let { msg ->
+                Text(
+                    text = msg,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.primary
                 )
             }
 
@@ -499,6 +691,41 @@ private fun MainContent(
                     label = { Text("Secret") },
                     singleLine = true,
                     modifier = Modifier.weight(1f)
+                )
+            }
+
+            // QR Pairing + Paste URI + Clear Pairing
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = onScanQr,
+                    modifier = Modifier.weight(1.4f)
+                ) {
+                    Text("Scan QR to Pair", fontSize = 12.sp)
+                }
+                OutlinedButton(
+                    onClick = onOpenPasteUri,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Paste URI", fontSize = 12.sp)
+                }
+                if (state.pairingConfig.pinnedCertFingerprint.isNotBlank()) {
+                    OutlinedButton(
+                        onClick = onClearPairing,
+                        modifier = Modifier.weight(0.9f)
+                    ) {
+                        Text("Unpair", fontSize = 12.sp)
+                    }
+                }
+            }
+
+            state.pairingMessage?.let { msg ->
+                Text(
+                    text = msg,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.primary
                 )
             }
 
@@ -524,6 +751,41 @@ private fun MainContent(
                 ) {
                     Text("Refresh IPs", fontSize = 12.sp)
                 }
+            }
+
+            // QR Pairing + Paste URI + Clear Pairing
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = onScanQr,
+                    modifier = Modifier.weight(1.4f)
+                ) {
+                    Text("Scan QR to Pair", fontSize = 12.sp)
+                }
+                OutlinedButton(
+                    onClick = onOpenPasteUri,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Paste URI", fontSize = 12.sp)
+                }
+                if (state.pairingConfig.pinnedCertFingerprint.isNotBlank()) {
+                    OutlinedButton(
+                        onClick = onClearPairing,
+                        modifier = Modifier.weight(0.9f)
+                    ) {
+                        Text("Unpair", fontSize = 12.sp)
+                    }
+                }
+            }
+
+            state.pairingMessage?.let { msg ->
+                Text(
+                    text = msg,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.primary
+                )
             }
 
             Row(

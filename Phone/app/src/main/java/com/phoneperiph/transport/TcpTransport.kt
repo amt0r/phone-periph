@@ -43,6 +43,12 @@ class TcpTransport(
     val localAddress: String
         get() = socket?.localAddress?.hostAddress ?: "unknown"
 
+    override val remoteIp: String?
+        get() = socket?.inetAddress?.hostAddress
+
+    override val localIp: String?
+        get() = socket?.localAddress?.hostAddress
+
     override suspend fun open(endpoint: Endpoint) {
         if (socket != null) {
             throw IllegalStateException("TcpTransport is already open")

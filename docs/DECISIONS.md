@@ -207,3 +207,28 @@
 ### D37. Ping RTT/2 Clock-Offset One-Way Delay Estimation
 - **Decision:** Estimate the monotonic clock offset (`clockOffsetUs = (recvUs - rttUs / 2) - pong.TimestampUs`) on every `ControlMessage.Pong` in Windows `ProtocolSession` (using `RttTracker` EWMA smoothing) and compute per-frame one-way delay in `OneWayDelayTracker` as `(pcNowUs - (frame.TimestampUs + clockOffsetUs)) / 1000.0` ms, logged alongside `rtt/2` in `Mouse(rx)` and `Keyboard(rx)` 1 s stats.
 - **Note:** Because both `Ping`/`Pong` and channel 4/5 frames on Android stamp `System.nanoTime() / 1000`, `clockOffsetUs` cancels constant monotonic clock skew between the phone and PC without requiring wall-clock NTP sync.
+
+---
+
+## Stage 10 — Reverse TLS Connection, QR Pairing, Opus & Encrypted UDP
+
+### D38. Reverse Connection Architecture & USB Wake Beacon (`:47801` / `:47803`)
+- **Decision:** Invert the primary connection topology so the **PC** listens on `0.0.0.0:47801` (TLS) and advertises `_phoneperiph-pc._tcp` via `Makaretu.Dns.Multicast.New` (`0.38.0`), while the **Phone** initiates outbound pinned TLS connections prioritizing: (1) signed `UsbWakePacket` UDP beacons on `:47803`, (2) QR/saved PC IPv4 hosts, and (3) mDNS `_phoneperiph-pc._tcp`.
+- **Rationale:** Matches real usage (PC is stationary at home/office, phone moves across networks and initiates reconnection cleanly without needing Windows to hunt for dynamic phone IPs). Legacy `:47800` plaintext remains disabled by default (`allowLegacyPlaintext = false`).
+
+### D39. Self-Signed ECDSA P-256 Cert with SHA-256 Pinning & Windows Schannel PFX Reload
+- **Decision:** Generate a persistent ECDSA P-256 X.509 certificate in `%AppData%\PhonePeriph\pc-cert.pfx`, and **always reload** it via `new X509Certificate2(pfxPath, password, X509KeyStorageFlags.UserKeySet | X509KeyStorageFlags.Exportable)` before passing it to `SslStream`. Android pins `SHA-256(leafCert.encoded)` in `PinnedTrustManager` using constant-time `MessageDigest.isEqual`.
+- **Finding:** Ephemeral in-memory `CertificateRequest.CreateSelfSigned` certificates on Windows fail in `SslStream.AuthenticateAsServerAsync` with Schannel key-handle errors unless exported to PKCS#12 and reloaded with persisted key storage flags (`UserKeySet`).
+
+### D40. QR Pairing Stack (`QRCoder 1.9.0` + `play-services-code-scanner 16.1.0`)
+- **Decision:** Render `phoneperiph://pair?...` QR codes on Windows using `QRCoder` `1.9.0` (`PngByteQRCode`) and scan on Android using Google Play Services Code Scanner (`com.google.android.gms:play-services-code-scanner:16.1.0`), plus a **Paste URI** dialog fallback.
+- **Rationale:** `GmsBarcodeScanning` delegates camera UI out-of-process to Play Services and requires **zero** `CAMERA` permission in `AndroidManifest.xml`.
+
+### D41. Pure Managed Opus (`Concentus 2.2.3` / `io.github.jaredmdobson:concentus:1.0.2`) & Encrypted UDP (`AES-256-GCM`)
+- **Decision:** Use pure managed Concentus (`2.2.3` on .NET 8, `1.0.2` on Android JVM) for RFC 6716 Opus (`48 kHz` 20 ms frames: mono VoIP `32 kbps` for `mic`, stereo Audio `96 kbps` for `pcAudio` / `phoneAudio`, `complexity = 5`, in-band FEC enabled) carried with `kind = 1` (`AUDIO_OPUS`).
+- **UDP Media Transport:** Derive directional 256-bit AES-GCM keys and 4-byte `sessionTag` from `(secret, nonceA, nonceB, deviceIdA, deviceIdB)` (`phoneperiph-udp-v2`), wrap `FrameCodec` bytes with `[sessionTag(4B)][seq(8B)][ciphertext+tag(16B)]` + 64-packet `ReplayWindow` on port `47802`, disable Windows `SIO_UDP_CONNRESET` (`-1744830452`), and route `mic`/`pcAudio`/`phoneAudio`/`mouse` motion over UDP while forcing `control`, `keyboard`, and mouse button transitions (`FLAG_RELIABLE = 0x0002`) strictly over TLS TCP.
+- **Note:** On .NET 8, `new AesGcm(key, tagSizeInBytes: 16)` avoids `SYSLIB0053` deprecation warnings.
+
+### D42. Android `NsdManager.registerServiceInfoCallback` (API 34+) & Windows Firewall
+- **Decision:** In `NsdPcDiscovery.kt`, branch on `Build.VERSION_CODES.UPSIDE_DOWN_CAKE` (API 34+) to use `NsdManager.registerServiceInfoCallback` + `NsdServiceInfo.hostAddresses` instead of deprecated `resolveService` / `host`, keeping `resolveService` fallback for API 29–33.
+- **Operational Note:** Because PC now accepts inbound TCP `:47801` and UDP `:47802`, Windows Defender Firewall must permit inbound `TCP 47801` and `UDP 47802` for `PhonePeriph.Agent.exe` (or private profile ports).
