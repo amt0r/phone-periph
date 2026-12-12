@@ -82,6 +82,7 @@ internal static class Program
         services.AddSingleton<IFeature>(sp => sp.GetRequiredService<PhoneAudioFeature>());
         services.AddSingleton<IFeature, EchoFeature>();
         services.AddSingleton<IFeatureRegistry, FeatureRegistry>();
+        services.AddSingleton<FeatureOrchestrator>();
         services.AddSingleton<ConnectionManager>();
 
         services.AddHostedService<AgentHostedService>();

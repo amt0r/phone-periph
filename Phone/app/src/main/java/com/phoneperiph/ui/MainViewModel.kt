@@ -1,7 +1,9 @@
 package com.phoneperiph.ui
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.ContextCompat
@@ -9,14 +11,11 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.phoneperiph.data.LinkConfigRepository
 import com.phoneperiph.data.LogBuffer
-import android.app.Activity
-import android.content.Intent
-import com.phoneperiph.feature.FeatureRegistry
+import com.phoneperiph.feature.FeatureOrchestrator
 import com.phoneperiph.feature.FeatureState
 import com.phoneperiph.feature.MicAudioSource
-import com.phoneperiph.feature.MicFeature
-import com.phoneperiph.feature.PcAudioFeature
-import com.phoneperiph.feature.PhoneAudioFeature
+import com.phoneperiph.feature.UserActionReason
+import com.phoneperiph.protocol.SettingsDocument
 import com.phoneperiph.service.LinkService
 import com.phoneperiph.service.LinkServiceStatus
 import com.phoneperiph.service.LinkServiceStatusHolder
@@ -44,9 +43,10 @@ data class MainUiState(
     val secret: String = "",
     val serviceStatus: LinkServiceStatus = LinkServiceStatus(),
     val featureStates: Map<String, FeatureState> = emptyMap(),
+    val remoteFeatureStates: Map<String, FeatureState> = emptyMap(),
+    val settings: SettingsDocument = SettingsDocument.default(),
     val permissionSummary: PermissionSummary = PermissionSummary(),
     val localInterfaces: List<LocalNetworkInterface> = emptyList(),
-    val micAudioSource: MicAudioSource = MicAudioSource.MIC,
     val logLines: List<String> = emptyList()
 )
 
@@ -56,10 +56,7 @@ class MainViewModel @Inject constructor(
     private val repository: LinkConfigRepository,
     private val logBuffer: LogBuffer,
     private val serviceStatusHolder: LinkServiceStatusHolder,
-    private val featureRegistry: FeatureRegistry,
-    private val micFeature: MicFeature,
-    private val pcAudioFeature: PcAudioFeature,
-    private val phoneAudioFeature: PhoneAudioFeature
+    private val featureOrchestrator: FeatureOrchestrator
 ) : ViewModel() {
 
     private val hostInput = MutableStateFlow("")
@@ -67,32 +64,34 @@ class MainViewModel @Inject constructor(
     private val permissionSummary = MutableStateFlow(readPermissions())
     private val localInterfaces = MutableStateFlow(NetworkInterfaceEnumerator.listUpIpv4Interfaces())
 
-    val phoneAudioConsentRequests = phoneAudioFeature.consentRequests
-
     private var persistJob: Job? = null
 
     val uiState: StateFlow<MainUiState> = combine(
         hostInput,
         secretInput,
         serviceStatusHolder.status,
-        featureRegistry.states,
+        featureOrchestrator.localStates,
+        featureOrchestrator.remoteStates,
+        featureOrchestrator.settings,
         permissionSummary,
         localInterfaces,
-        micFeature.audioSource,
         logBuffer.lines
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val status = values[2] as LinkServiceStatus
-        val fallbackIfaces = values[5] as List<LocalNetworkInterface>
+        @Suppress("UNCHECKED_CAST")
+        val fallbackIfaces = values[7] as List<LocalNetworkInterface>
+        @Suppress("UNCHECKED_CAST")
         MainUiState(
             host = values[0] as String,
             secret = values[1] as String,
             serviceStatus = status,
             featureStates = values[3] as Map<String, FeatureState>,
-            permissionSummary = values[4] as PermissionSummary,
+            remoteFeatureStates = values[4] as Map<String, FeatureState>,
+            settings = values[5] as SettingsDocument,
+            permissionSummary = values[6] as PermissionSummary,
             localInterfaces = status.localInterfaces.ifEmpty { fallbackIfaces },
-            micAudioSource = values[6] as MicAudioSource,
-            logLines = values[7] as List<String>
+            logLines = values[8] as List<String>
         )
     }.stateIn(
         scope = viewModelScope,
@@ -106,6 +105,7 @@ class MainViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
+            featureOrchestrator.initialize()
             val saved = repository.getDefaultDevice()
             if (saved != null) {
                 hostInput.value = saved.lastEndpoint.orEmpty()
@@ -147,6 +147,11 @@ class MainViewModel @Inject constructor(
             logBuffer.i(TAG, "Permission result: $perm -> granted=$granted")
         }
         refreshPermissions(logResult = false)
+        if (results[Manifest.permission.RECORD_AUDIO] == true || readPermissions().recordAudioGranted) {
+            viewModelScope.launch {
+                featureOrchestrator.retryNeedsUserAction(UserActionReason.PERMISSION, "permission_granted")
+            }
+        }
     }
 
     fun startService() {
@@ -170,45 +175,52 @@ class MainViewModel @Inject constructor(
         appContext.stopService(LinkService.createStopIntent(appContext))
     }
 
-    fun startMic() {
-        logBuffer.i(TAG, "User tapped Start Mic (activity_button)")
-        try {
-            ContextCompat.startForegroundService(
-                appContext,
-                LinkService.createStartMicIntent(appContext, reason = "activity_button")
-            )
-        } catch (t: Throwable) {
-            logBuffer.e(TAG, "Failed to start Mic via LinkService", t)
-        }
-    }
-
-    fun stopMic() {
-        logBuffer.i(TAG, "User tapped Stop Mic")
+    fun setFeatureEnabled(featureId: String, enabled: Boolean) {
+        logBuffer.i(TAG, "UI toggle feature '$featureId' -> enabled=$enabled")
         viewModelScope.launch {
-            micFeature.stopLocal(trigger = "activity_button")
+            featureOrchestrator.setFeatureEnabled(featureId, enabled)
         }
     }
 
     fun toggleMicAudioSource() {
-        val next = if (micFeature.audioSource.value == MicAudioSource.MIC) {
+        val current = MicAudioSource.fromWireName(featureOrchestrator.settings.value.micSource)
+        val next = if (current == MicAudioSource.MIC) {
             MicAudioSource.VOICE_COMMUNICATION
         } else {
             MicAudioSource.MIC
         }
-        micFeature.setAudioSource(next)
-    }
-
-    fun startPcAudio() {
-        logBuffer.i(TAG, "User tapped Start PC Audio")
         viewModelScope.launch {
-            pcAudioFeature.startLocal(trigger = "activity_button")
+            featureOrchestrator.setMicSource(next)
         }
     }
 
-    fun stopPcAudio() {
-        logBuffer.i(TAG, "User tapped Stop PC Audio")
+    fun setMicGain(gain: Double) {
         viewModelScope.launch {
-            pcAudioFeature.stopLocal(trigger = "activity_button")
+            featureOrchestrator.setMicGain(gain)
+        }
+    }
+
+    fun setMouseSensitivity(sensitivity: Double) {
+        viewModelScope.launch {
+            featureOrchestrator.setMouseSensitivity(sensitivity)
+        }
+    }
+
+    fun setMouseDeadzone(deadzone: Double) {
+        viewModelScope.launch {
+            featureOrchestrator.setMouseDeadzone(deadzone)
+        }
+    }
+
+    fun retryFeatureFromForeground(featureId: String) {
+        logBuffer.i(TAG, "Retrying feature '$featureId' from foreground UI")
+        try {
+            ContextCompat.startForegroundService(
+                appContext,
+                LinkService.createRetryFeatureIntent(appContext, featureId = featureId, reason = "ui_action_button")
+            )
+        } catch (t: Throwable) {
+            logBuffer.e(TAG, "Failed foreground retry for '$featureId'", t)
         }
     }
 
@@ -222,7 +234,7 @@ class MainViewModel @Inject constructor(
 
     fun onMediaProjectionConsentResult(resultCode: Int, data: Intent?) {
         if (resultCode == Activity.RESULT_OK && data != null) {
-            logBuffer.i(TAG, "MediaProjection consent GRANTED; starting LinkService with mediaProjection FGS")
+            logBuffer.i(TAG, "MediaProjection consent GRANTED; delivering to LinkService")
             try {
                 ContextCompat.startForegroundService(
                     appContext,
@@ -238,13 +250,6 @@ class MainViewModel @Inject constructor(
             }
         } else {
             logBuffer.w(TAG, "MediaProjection consent DENIED or cancelled (resultCode=$resultCode)")
-        }
-    }
-
-    fun stopPhoneAudio() {
-        logBuffer.i(TAG, "User tapped Stop Phone Audio")
-        viewModelScope.launch {
-            phoneAudioFeature.stopLocal(trigger = "activity_button")
         }
     }
 

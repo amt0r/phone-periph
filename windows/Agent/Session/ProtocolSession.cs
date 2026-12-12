@@ -41,6 +41,10 @@ public sealed class ProtocolSession : ISession, IAsyncDisposable
         new BoundedChannelOptions(256) { FullMode = BoundedChannelFullMode.Wait });
     private readonly Channel<ControlMessage> _handshakeChannel = Channel.CreateBounded<ControlMessage>(
         new BoundedChannelOptions(32) { FullMode = BoundedChannelFullMode.Wait });
+    private readonly TaskCompletionSource _postAuthReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly object _controlPendingGate = new();
+    private readonly Queue<Frame> _pendingControlFrames = new();
+    private bool _controlSubscriberAttached;
 
     private readonly ConcurrentDictionary<byte, List<Channel<Frame>>> _subscribers = new();
     private readonly ConcurrentDictionary<long, long> _pendingPings = new();
@@ -171,6 +175,21 @@ public sealed class ProtocolSession : ISession, IAsyncDisposable
         var list = _subscribers.GetOrAdd(channel, _ => new List<Channel<Frame>>());
         lock (list) list.Add(subChannel);
 
+        if (channel == Channels.Control)
+        {
+            lock (_controlPendingGate)
+            {
+                if (!_controlSubscriberAttached)
+                {
+                    while (_pendingControlFrames.Count > 0)
+                    {
+                        subChannel.Writer.TryWrite(_pendingControlFrames.Dequeue());
+                    }
+                    _controlSubscriberAttached = true;
+                }
+            }
+        }
+
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _sessionCts.Token);
         try
         {
@@ -219,6 +238,7 @@ public sealed class ProtocolSession : ISession, IAsyncDisposable
         _highPriorityQueue.Writer.TryComplete();
         _normalPriorityQueue.Writer.TryComplete();
         _handshakeChannel.Writer.TryComplete();
+        _postAuthReady.TrySetCanceled();
 
         foreach (var kvp in _subscribers)
         {
@@ -300,6 +320,7 @@ public sealed class ProtocolSession : ISession, IAsyncDisposable
         await AwaitHandshakeMessageAsync<ControlMessage.AuthOk>("AuthOk", ct).ConfigureAwait(false);
 
         State = SessionState.Authenticated(peerHello.DeviceId, peerHello.DeviceName);
+        _postAuthReady.TrySetResult();
         _logger.LogInformation("Session {SessionId} authenticated peer={PeerName} ({PeerId})",
             SessionId, peerHello.DeviceName, peerHello.DeviceId);
 
@@ -411,6 +432,10 @@ public sealed class ProtocolSession : ISession, IAsyncDisposable
                     throw new ProtocolException($"Control message {msg.GetType().Name} received before AuthOk");
                 }
                 await _handshakeChannel.Writer.WriteAsync(msg, ct).ConfigureAwait(false);
+                if (msg is ControlMessage.AuthOk)
+                {
+                    await _postAuthReady.Task.WaitAsync(ct).ConfigureAwait(false);
+                }
                 return;
             }
 
@@ -447,6 +472,22 @@ public sealed class ProtocolSession : ISession, IAsyncDisposable
 
     private void DispatchToSubscribers(Frame frame)
     {
+        if (frame.Channel == Channels.Control)
+        {
+            lock (_controlPendingGate)
+            {
+                if (!_controlSubscriberAttached)
+                {
+                    if (_pendingControlFrames.Count >= 64)
+                    {
+                        _pendingControlFrames.Dequeue();
+                    }
+                    _pendingControlFrames.Enqueue(frame);
+                    return;
+                }
+            }
+        }
+
         if (_subscribers.TryGetValue(frame.Channel, out var list))
         {
             lock (list)

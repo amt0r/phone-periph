@@ -6,6 +6,7 @@ using PhonePeriph.Agent.Config;
 using PhonePeriph.Agent.Features;
 using PhonePeriph.Agent.Session;
 using PhonePeriph.Agent.SystemIntegration;
+using PhonePeriph.Protocol;
 
 namespace PhonePeriph.Agent.UI;
 
@@ -19,9 +20,7 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly AgentConfigStore _configStore;
     private readonly AutostartManager _autostartManager;
     private readonly ConnectionManager _connectionManager;
-    private readonly MicFeature _micFeature;
-    private readonly PcAudioFeature _pcAudioFeature;
-    private readonly PhoneAudioFeature _phoneAudioFeature;
+    private readonly FeatureOrchestrator _orchestrator;
     private readonly LogForm _logForm;
     private readonly ILogger<TrayApplicationContext> _logger;
     private readonly SynchronizationContext? _uiSyncContext;
@@ -29,6 +28,12 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly NotifyIcon _notifyIcon;
     private readonly ContextMenuStrip _menu;
     private readonly ToolStripMenuItem _autostartItem;
+    private readonly ToolStripMenuItem _micToggleItem;
+    private readonly ToolStripMenuItem _micStatusItem;
+    private readonly ToolStripMenuItem _pcAudioToggleItem;
+    private readonly ToolStripMenuItem _pcAudioStatusItem;
+    private readonly ToolStripMenuItem _phoneAudioToggleItem;
+    private readonly ToolStripMenuItem _phoneAudioStatusItem;
     private readonly Dictionary<ConnectionState, Icon> _stateIcons;
 
     public TrayApplicationContext(
@@ -36,9 +41,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         AgentConfigStore configStore,
         AutostartManager autostartManager,
         ConnectionManager connectionManager,
-        MicFeature micFeature,
-        PcAudioFeature pcAudioFeature,
-        PhoneAudioFeature phoneAudioFeature,
+        FeatureOrchestrator orchestrator,
         LogForm logForm,
         ILogger<TrayApplicationContext> logger)
     {
@@ -46,9 +49,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _configStore = configStore;
         _autostartManager = autostartManager;
         _connectionManager = connectionManager;
-        _micFeature = micFeature;
-        _pcAudioFeature = pcAudioFeature;
-        _phoneAudioFeature = phoneAudioFeature;
+        _orchestrator = orchestrator;
         _logForm = logForm;
         _logger = logger;
         _uiSyncContext = SynchronizationContext.Current;
@@ -62,13 +63,17 @@ public sealed class TrayApplicationContext : ApplicationContext
             [ConnectionState.Reconnecting] = CreateCircleIcon(Color.OrangeRed),
         };
 
-        var showLogItem = new ToolStripMenuItem("Show log", null, (_, _) => ShowLogWindow());
-        var startMicItem = new ToolStripMenuItem("Start Mic", null, async (_, _) => await _micFeature.RequestStartMicAsync());
-        var stopMicItem = new ToolStripMenuItem("Stop Mic", null, async (_, _) => await _micFeature.RequestStopMicAsync());
-        var startPcAudioItem = new ToolStripMenuItem("Start PC Audio", null, async (_, _) => await _pcAudioFeature.RequestStartPcAudioAsync());
-        var stopPcAudioItem = new ToolStripMenuItem("Stop PC Audio", null, async (_, _) => await _pcAudioFeature.RequestStopPcAudioAsync());
-        var startPhoneAudioItem = new ToolStripMenuItem("Start Phone Audio", null, async (_, _) => await _phoneAudioFeature.RequestStartPhoneAudioAsync());
-        var stopPhoneAudioItem = new ToolStripMenuItem("Stop Phone Audio", null, async (_, _) => await _phoneAudioFeature.RequestStopPhoneAudioAsync());
+        var showLogItem = new ToolStripMenuItem("Show log & settings", null, (_, _) => ShowLogWindow());
+
+        _micToggleItem = new ToolStripMenuItem("Mic", null, (_, _) => ToggleFeature(MicFeature.FeatureId));
+        _micStatusItem = new ToolStripMenuItem("  Local: Off | Remote: Off") { Enabled = false };
+
+        _pcAudioToggleItem = new ToolStripMenuItem("PC Audio", null, (_, _) => ToggleFeature(PcAudioFeature.FeatureId));
+        _pcAudioStatusItem = new ToolStripMenuItem("  Local: Off | Remote: Off") { Enabled = false };
+
+        _phoneAudioToggleItem = new ToolStripMenuItem("Phone Audio", null, (_, _) => ToggleFeature(PhoneAudioFeature.FeatureId));
+        _phoneAudioStatusItem = new ToolStripMenuItem("  Local: Off | Remote: Off") { Enabled = false };
+
         var openConfigItem = new ToolStripMenuItem("Open config folder", null, (_, _) => OpenConfigFolder());
         _autostartItem = new ToolStripMenuItem("Autostart", null, (_, _) => ToggleAutostart())
         {
@@ -81,21 +86,23 @@ public sealed class TrayApplicationContext : ApplicationContext
         {
             showLogItem,
             new ToolStripSeparator(),
-            startMicItem,
-            stopMicItem,
-            new ToolStripSeparator(),
-            startPcAudioItem,
-            stopPcAudioItem,
-            new ToolStripSeparator(),
-            startPhoneAudioItem,
-            stopPhoneAudioItem,
+            _micToggleItem,
+            _micStatusItem,
+            _pcAudioToggleItem,
+            _pcAudioStatusItem,
+            _phoneAudioToggleItem,
+            _phoneAudioStatusItem,
             new ToolStripSeparator(),
             openConfigItem,
             _autostartItem,
             new ToolStripSeparator(),
             exitItem
         });
-        _menu.Opening += (_, _) => _autostartItem.Checked = _autostartManager.IsEnabled();
+        _menu.Opening += (_, _) =>
+        {
+            _autostartItem.Checked = _autostartManager.IsEnabled();
+            RefreshFeatureMenuItems();
+        };
 
         _notifyIcon = new NotifyIcon
         {
@@ -107,19 +114,79 @@ public sealed class TrayApplicationContext : ApplicationContext
         _notifyIcon.DoubleClick += (_, _) => ShowLogWindow();
 
         _connectionManager.StatusChanged += OnConnectionStatusChanged;
+        _orchestrator.SettingsChanged += OnOrchestratorChanged;
+        _orchestrator.StatesChanged += OnOrchestratorStatesChanged;
         ApplyConnectionStatus(_connectionManager.Status);
+        RefreshFeatureMenuItems();
 
         if (!string.IsNullOrEmpty(_configStore.FirstRunSecret))
         {
             _notifyIcon.ShowBalloonTip(
                 timeout: 5000,
                 tipTitle: "PhonePeriph Agent",
-                tipText: "First-run secret generated. Open 'Show log' to copy it.",
+                tipText: "First-run secret generated. Open 'Show log & settings' to copy it.",
                 tipIcon: ToolTipIcon.Info);
         }
 
         _logger.LogInformation("Tray icon initialized (autostart={Autostart})", _autostartItem.Checked);
     }
+
+    private void ToggleFeature(string featureId)
+    {
+        bool next = !_orchestrator.CurrentSettings.IsFeatureEnabled(featureId);
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await _orchestrator.SetFeatureEnabledAsync(featureId, next).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed toggling feature '{FeatureId}' from tray", featureId);
+            }
+        });
+    }
+
+    private void OnOrchestratorChanged(SettingsDocument _) => PostToUi(RefreshFeatureMenuItems);
+
+    private void OnOrchestratorStatesChanged() => PostToUi(RefreshFeatureMenuItems);
+
+    private void PostToUi(Action action)
+    {
+        if (_uiSyncContext is not null)
+        {
+            _uiSyncContext.Post(_ => action(), null);
+        }
+        else
+        {
+            action();
+        }
+    }
+
+    private void RefreshFeatureMenuItems()
+    {
+        var settings = _orchestrator.CurrentSettings;
+        var local = _orchestrator.LocalStates;
+        var remote = _orchestrator.RemoteStates;
+
+        _micToggleItem.Checked = settings.MicEnabled;
+        _micStatusItem.Text = FormatMenuStatusLine(
+            local.GetValueOrDefault(MicFeature.FeatureId, FeatureState.Off),
+            remote.GetValueOrDefault(MicFeature.FeatureId, FeatureState.Off));
+
+        _pcAudioToggleItem.Checked = settings.PcAudioEnabled;
+        _pcAudioStatusItem.Text = FormatMenuStatusLine(
+            local.GetValueOrDefault(PcAudioFeature.FeatureId, FeatureState.Off),
+            remote.GetValueOrDefault(PcAudioFeature.FeatureId, FeatureState.Off));
+
+        _phoneAudioToggleItem.Checked = settings.PhoneAudioEnabled;
+        _phoneAudioStatusItem.Text = FormatMenuStatusLine(
+            local.GetValueOrDefault(PhoneAudioFeature.FeatureId, FeatureState.Off),
+            remote.GetValueOrDefault(PhoneAudioFeature.FeatureId, FeatureState.Off));
+    }
+
+    private static string FormatMenuStatusLine(FeatureState local, FeatureState remote) =>
+        $"  Local: {local} | Remote: {remote}";
 
     private void ShowLogWindow()
     {
@@ -179,6 +246,8 @@ public sealed class TrayApplicationContext : ApplicationContext
         if (disposing)
         {
             _connectionManager.StatusChanged -= OnConnectionStatusChanged;
+            _orchestrator.SettingsChanged -= OnOrchestratorChanged;
+            _orchestrator.StatesChanged -= OnOrchestratorStatesChanged;
             _notifyIcon.Visible = false;
             _notifyIcon.Dispose();
             _menu.Dispose();
@@ -198,17 +267,8 @@ public sealed class TrayApplicationContext : ApplicationContext
         base.Dispose(disposing);
     }
 
-    private void OnConnectionStatusChanged(ConnectionStatus status)
-    {
-        if (_uiSyncContext is not null)
-        {
-            _uiSyncContext.Post(_ => ApplyConnectionStatus(status), null);
-        }
-        else
-        {
-            ApplyConnectionStatus(status);
-        }
-    }
+    private void OnConnectionStatusChanged(ConnectionStatus status) =>
+        PostToUi(() => ApplyConnectionStatus(status));
 
     private void ApplyConnectionStatus(ConnectionStatus status)
     {

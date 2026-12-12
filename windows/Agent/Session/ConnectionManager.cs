@@ -37,6 +37,7 @@ public sealed class ConnectionManager
 {
     private readonly AgentConfigStore _configStore;
     private readonly IFeatureRegistry _featureRegistry;
+    private readonly FeatureOrchestrator? _orchestrator;
     private readonly Func<ITransport> _transportFactory;
     private readonly IReadOnlyList<IEndpointResolver> _resolvers;
     private readonly INetworkChangeMonitor _networkChangeMonitor;
@@ -58,6 +59,7 @@ public sealed class ConnectionManager
     public ConnectionManager(
         AgentConfigStore configStore,
         IFeatureRegistry featureRegistry,
+        FeatureOrchestrator orchestrator,
         Func<ITransport> transportFactory,
         IEnumerable<IEndpointResolver> resolvers,
         INetworkChangeMonitor networkChangeMonitor,
@@ -71,7 +73,8 @@ public sealed class ConnectionManager
             loggerFactory,
             higherPriorityProbeInterval: TimeSpan.FromSeconds(3),
             resolutionAttemptTimeout: TimeSpan.FromSeconds(10),
-            readIdleTimeout: TimeSpan.FromSeconds(4))
+            readIdleTimeout: TimeSpan.FromSeconds(4),
+            orchestrator: orchestrator)
     {
     }
 
@@ -84,10 +87,12 @@ public sealed class ConnectionManager
         ILoggerFactory loggerFactory,
         TimeSpan? higherPriorityProbeInterval = null,
         TimeSpan? resolutionAttemptTimeout = null,
-        TimeSpan? readIdleTimeout = null)
+        TimeSpan? readIdleTimeout = null,
+        FeatureOrchestrator? orchestrator = null)
     {
         _configStore = configStore;
         _featureRegistry = featureRegistry;
+        _orchestrator = orchestrator;
         _transportFactory = transportFactory;
         _resolvers = resolvers.OrderBy(r => r.Priority).ThenBy(r => r.Id, StringComparer.Ordinal).ToList();
         _networkChangeMonitor = networkChangeMonitor;
@@ -244,13 +249,19 @@ public sealed class ConnectionManager
                 }
 
                 await SaveLastKnownSafelyAsync(currentEndpoint, currentSession.State.PeerDeviceId, ct).ConfigureAwait(false);
-                await _featureRegistry.StartAllAsync(currentSession, ct).ConfigureAwait(false);
-
-                if (resumeFeatures.Count > 0)
+                if (_orchestrator is not null)
                 {
-                    var toResume = resumeFeatures.ToList();
-                    resumeFeatures.Clear();
-                    await ResumeStreamingFeaturesAsync(toResume, ct).ConfigureAwait(false);
+                    await _orchestrator.OnSessionConnectedAsync(currentSession, ct).ConfigureAwait(false);
+                }
+                else
+                {
+                    await _featureRegistry.StartAllAsync(currentSession, ct).ConfigureAwait(false);
+                    if (resumeFeatures.Count > 0)
+                    {
+                        var toResume = resumeFeatures.ToList();
+                        resumeFeatures.Clear();
+                        await ResumeStreamingFeaturesAsync(toResume, ct).ConfigureAwait(false);
+                    }
                 }
 
                 AttachStatusTracking(currentSession, currentEndpoint, peerName, $"Connected via {label}");
@@ -294,7 +305,14 @@ public sealed class ConnectionManager
                     var oldEndpoint = currentEndpoint;
 
                     var migSw = Stopwatch.StartNew();
-                    await _featureRegistry.MigrateAllAsync(newSession, ct).ConfigureAwait(false);
+                    if (_orchestrator is not null)
+                    {
+                        await _orchestrator.OnSessionMigratedAsync(newSession, ct).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await _featureRegistry.MigrateAllAsync(newSession, ct).ConfigureAwait(false);
+                    }
 
                     currentEndpoint = newEndpoint;
                     currentSession = newSession;
@@ -352,7 +370,18 @@ public sealed class ConnectionManager
             }
             finally
             {
-                try { await _featureRegistry.StopAllAsync(CancellationToken.None).ConfigureAwait(false); } catch { /* ignore */ }
+                try
+                {
+                    if (_orchestrator is not null)
+                    {
+                        await _orchestrator.OnSessionDisconnectedAsync(CancellationToken.None).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await _featureRegistry.StopAllAsync(CancellationToken.None).ConfigureAwait(false);
+                    }
+                }
+                catch { /* ignore */ }
                 if (currentSession is not null)
                 {
                     await currentSession.DisposeAsync().ConfigureAwait(false);
@@ -637,32 +666,8 @@ public sealed class ConnectionManager
         }
     }
 
-    private async Task ResumeStreamingFeaturesAsync(IReadOnlyList<string> features, CancellationToken ct)
-    {
-        _logger.LogInformation("Auto-resuming active feature(s) after reconnect: [{Features}]", string.Join(", ", features));
-        foreach (string id in features)
-        {
-            try
-            {
-                switch (id)
-                {
-                    case MicFeature.FeatureId when _featureRegistry.Get(id) is MicFeature mic:
-                        await mic.RequestStartMicAsync(ct).ConfigureAwait(false);
-                        break;
-                    case PcAudioFeature.FeatureId when _featureRegistry.Get(id) is PcAudioFeature pcAudio:
-                        await pcAudio.RequestStartPcAudioAsync(ct).ConfigureAwait(false);
-                        break;
-                    case PhoneAudioFeature.FeatureId when _featureRegistry.Get(id) is PhoneAudioFeature phoneAudio:
-                        await phoneAudio.RequestStartPhoneAudioAsync(ct).ConfigureAwait(false);
-                        break;
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Failed auto-resuming feature '{FeatureId}'", id);
-            }
-        }
-    }
+    private Task ResumeStreamingFeaturesAsync(IReadOnlyList<string> features, CancellationToken ct) =>
+        Task.CompletedTask;
 
     private async Task SaveLastKnownSafelyAsync(Endpoint endpoint, string? peerDeviceId, CancellationToken ct)
     {

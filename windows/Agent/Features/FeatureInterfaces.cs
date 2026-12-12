@@ -4,6 +4,13 @@ using PhonePeriph.Agent.Session;
 
 namespace PhonePeriph.Agent.Features;
 
+public enum UserActionReason
+{
+    PERMISSION,
+    MEDIA_PROJECTION_CONSENT,
+    START_FROM_FOREGROUND
+}
+
 public enum FeatureStatus
 {
     Off,
@@ -19,9 +26,35 @@ public sealed record FeatureState(FeatureStatus Status, string? Detail = null)
     public static FeatureState Starting { get; } = new(FeatureStatus.Starting);
     public static FeatureState Active { get; } = new(FeatureStatus.Active);
     public static FeatureState NeedsUserAction(string reason) => new(FeatureStatus.NeedsUserAction, reason);
+    public static FeatureState NeedsUserAction(UserActionReason reason) => new(FeatureStatus.NeedsUserAction, reason.ToString());
     public static FeatureState Error(string message) => new(FeatureStatus.Error, message);
 
     public override string ToString() => Detail is null ? Status.ToString() : $"{Status}({Detail})";
+}
+
+public static class FeatureStateWireCodec
+{
+    public static (string State, string? Detail) ToWire(FeatureState state) => state.Status switch
+    {
+        FeatureStatus.Off => ("stopped", null),
+        FeatureStatus.Starting => ("starting", null),
+        FeatureStatus.Active => ("running", null),
+        FeatureStatus.NeedsUserAction => ("needs_user_action", state.Detail),
+        FeatureStatus.Error => ("error", state.Detail),
+        _ => ("error", "unknown_state"),
+    };
+
+    public static FeatureState FromWire(string state, string? detail) =>
+        (state ?? string.Empty).ToLowerInvariant() switch
+        {
+            "stopped" or "off" => FeatureState.Off,
+            "starting" => FeatureState.Starting,
+            "running" or "active" => FeatureState.Active,
+            "needs_user_action" => FeatureState.NeedsUserAction(
+                string.IsNullOrWhiteSpace(detail) ? "MEDIA_PROJECTION_CONSENT" : detail),
+            "error" => FeatureState.Error(string.IsNullOrWhiteSpace(detail) ? "unknown_error" : detail),
+            _ => FeatureState.Error($"unknown_state:{state}"),
+        };
 }
 
 public interface IFeature

@@ -217,3 +217,21 @@ By default Windows assigns the USB RNDIS adapter (`Ethernet 2` / `Remote NDIS ba
 5. **Test 4 — Phone moved to another Wi-Fi network:**
    - Switch the phone (and/or PC) to another Wi-Fi network/AP; confirm Android `ConnectivityManager.NetworkCallback` logs the network transition and re-registers `_phoneperiph._tcp` via `NsdManager`, and PC re-discovers and reconnects automatically.
    - Record all measured times and audio gaps in `docs/SPIKES.md`.
+
+### Stage 8: Shared Settings & Feature Orchestration
+
+1. **Build & Run:**
+   - Android: build/install `Phone\app\build\outputs\apk\debug\app-debug.apk` on OnePlus 11 and start `LinkService`.
+   - Windows: run `windows\Agent\bin\Debug\net8.0-windows\PhonePeriph.Agent.exe` (or `dotnet run --project windows\Agent\PhonePeriph.Agent.csproj`).
+2. **Test 1 — Toggle Reflection (< 1 s) & Tray Menu:**
+   - Toggle **Mic**, **PC Audio**, or **Phone Audio** from either the Windows tray menu (checkboxes + `Local` / `Remote` status lines), Windows **Show log & settings** window, or the Android **MainActivity** switches.
+   - Confirm the toggle state and `Settings v<N>` update on the opposite side within `< 1 s`, and the corresponding audio feature starts/stops automatically (`desired = enabled && connected`).
+3. **Test 2 — Mouse Numeric Fields & Unknown-Field Preservation:**
+   - Edit **Mouse Sensitivity** and **Mouse Deadzone** on either side and confirm the updated values appear on the peer within `< 1 s` and persist in `%AppData%\PhonePeriph\config.json` and Room across restarts.
+   - Optionally add an unknown field under `settings` (or `settings.features.mic` / `settings.mouse` / `settings.keyboard`) in `config.json`, toggle a feature, and confirm the unknown field is preserved.
+4. **Test 3 — Offline Edits & Reconnect Auto-Restart:**
+   - Disconnect the session (e.g., stop `LinkService` or toggle airplane mode), change a feature toggle on one or both sides, and reconnect.
+   - Confirm higher `version` wins (or lexicographically larger `updatedBy` `deviceId` wins on equal `version`), and enabled features (`mic`, `pcAudio`) restart automatically without manual intervention.
+5. **Test 4 — `NeedsUserAction` Notification & UI Button:**
+   - Revoke `RECORD_AUDIO` permission or enable **Phone Audio** without prior `MediaProjection` consent.
+   - Confirm the phone raises a high-priority notification with an action button (`Grant Permission`, `Grant Cast Consent`, or `Start from Foreground`) and displays the matching button in `MainActivity`, while PC tray/log shows `Remote: NeedsUserAction(...)`. Tap the button to grant and confirm the feature transitions directly to `Active`.

@@ -1,6 +1,8 @@
 package com.phoneperiph.data
 
+import com.phoneperiph.protocol.SettingsDocument
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -12,8 +14,11 @@ import javax.inject.Singleton
  */
 interface SettingsStore {
     val settings: Flow<AppSettingsEntity?>
+    val sharedSettings: Flow<SettingsDocument>
     suspend fun getSettings(): AppSettingsEntity
     suspend fun saveSettings(version: Long, json: String)
+    suspend fun getSharedSettings(): SettingsDocument
+    suspend fun saveSharedSettings(doc: SettingsDocument)
 }
 
 @Serializable
@@ -32,6 +37,16 @@ class RoomSettingsStore @Inject constructor(
 
     override val settings: Flow<AppSettingsEntity?> = appSettingsDao.observe()
 
+    override val sharedSettings: Flow<SettingsDocument> =
+        appSettingsDao.observeById(SHARED_SETTINGS_ROW_ID).map { entity ->
+            if (entity == null) {
+                SettingsDocument.default()
+            } else {
+                runCatching { SettingsDocument.fromStorageJsonString(entity.json) }
+                    .getOrElse { SettingsDocument.default(version = entity.version) }
+            }
+        }
+
     override suspend fun getSettings(): AppSettingsEntity {
         return appSettingsDao.get() ?: AppSettingsEntity(
             id = 1,
@@ -49,7 +64,36 @@ class RoomSettingsStore @Inject constructor(
         logBuffer.d(TAG, "Saved AppSettingsEntity v=$version")
     }
 
+    override suspend fun getSharedSettings(): SettingsDocument {
+        val existing = appSettingsDao.getById(SHARED_SETTINGS_ROW_ID)
+        if (existing != null) {
+            val parsed = runCatching { SettingsDocument.fromStorageJsonString(existing.json) }.getOrNull()
+            if (parsed != null) return parsed
+        }
+        val initial = SettingsDocument.default()
+        appSettingsDao.upsert(
+            AppSettingsEntity(
+                id = SHARED_SETTINGS_ROW_ID,
+                version = initial.version,
+                json = initial.toStorageJsonString()
+            )
+        )
+        logBuffer.i(TAG, "Initialized shared SettingsDocument v=${initial.version}")
+        return initial
+    }
+
+    override suspend fun saveSharedSettings(doc: SettingsDocument) {
+        val entity = AppSettingsEntity(
+            id = SHARED_SETTINGS_ROW_ID,
+            version = doc.version,
+            json = doc.toStorageJsonString()
+        )
+        appSettingsDao.upsert(entity)
+        logBuffer.d(TAG, "Saved shared SettingsDocument v=${doc.version} updatedBy=${doc.updatedBy}")
+    }
+
     companion object {
+        const val SHARED_SETTINGS_ROW_ID = 2
         private const val TAG = "SettingsStore"
     }
 }

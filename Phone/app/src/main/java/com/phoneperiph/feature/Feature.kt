@@ -14,12 +14,55 @@ import kotlinx.coroutines.flow.stateIn
 import javax.inject.Inject
 import javax.inject.Singleton
 
+enum class UserActionReason {
+    PERMISSION,
+    MEDIA_PROJECTION_CONSENT,
+    START_FROM_FOREGROUND
+}
+
 sealed interface FeatureState {
     data object Off : FeatureState
     data object Starting : FeatureState
     data object Active : FeatureState
-    data class NeedsUserAction(val reason: String) : FeatureState
+    data class NeedsUserAction(
+        val reason: UserActionReason,
+        val detail: String? = null
+    ) : FeatureState
     data class Error(val msg: String) : FeatureState
+}
+
+fun FeatureState.toWireState(): Pair<String, String?> = when (this) {
+    FeatureState.Off -> "stopped" to null
+    FeatureState.Starting -> "starting" to null
+    FeatureState.Active -> "running" to null
+    is FeatureState.NeedsUserAction -> "needs_user_action" to reason.name
+    is FeatureState.Error -> "error" to msg
+}
+
+fun parseWireFeatureState(state: String, detail: String?): FeatureState {
+    return when (state.lowercase()) {
+        "stopped", "off" -> FeatureState.Off
+        "starting" -> FeatureState.Starting
+        "running", "active" -> FeatureState.Active
+        "needs_user_action" -> {
+            val reason = when (detail?.uppercase()) {
+                "PERMISSION", "RECORD_AUDIO_PERMISSION" -> UserActionReason.PERMISSION
+                "START_FROM_FOREGROUND" -> UserActionReason.START_FROM_FOREGROUND
+                else -> UserActionReason.MEDIA_PROJECTION_CONSENT
+            }
+            FeatureState.NeedsUserAction(reason, detail)
+        }
+        "error" -> FeatureState.Error(detail ?: "unknown_error")
+        else -> FeatureState.Error("unknown_state:$state")
+    }
+}
+
+fun formatFeatureStateShort(state: FeatureState): String = when (state) {
+    FeatureState.Off -> "Off"
+    FeatureState.Starting -> "Starting"
+    FeatureState.Active -> "Active"
+    is FeatureState.NeedsUserAction -> "NeedsUserAction(${state.reason.name})"
+    is FeatureState.Error -> "Error(${state.msg})"
 }
 
 interface Feature {
@@ -27,6 +70,9 @@ interface Feature {
     val state: StateFlow<FeatureState>
 
     suspend fun start(session: Session)
+    suspend fun migrateSession(session: Session) {
+        start(session)
+    }
     suspend fun stop()
 }
 
@@ -85,7 +131,7 @@ class DefaultFeatureRegistry @Inject constructor(
 }
 
 /**
- * Dummy 'echo' feature proving Hilt multibinding works in Stage 2A without networking or audio capture.
+ * Dummy 'echo' feature proving Hilt multibinding works without networking or audio capture.
  */
 @Singleton
 class EchoFeature @Inject constructor(

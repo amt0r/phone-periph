@@ -36,12 +36,10 @@ public sealed class PhoneAudioFeature : IFeature
     private CancellationTokenSource? _runCts;
     private CancellationTokenSource? _sessionRxCts;
     private Task? _rxTask;
-    private Task? _controlRxTask;
     private Task? _pumpTask;
     private Task? _statsTask;
     private volatile bool _streamActive;
     private volatile bool _sinkOpened;
-    private long _suppressIncomingUntilTicks;
     private double _lastInputDbfs = AudioLevelMeter.MinDbfs;
 
     [DllImport("winmm.dll", ExactSpelling = true)]
@@ -77,9 +75,10 @@ public sealed class PhoneAudioFeature : IFeature
 
         Transition(FeatureState.Starting);
         _jitterBuffer.Reset();
-        _streamActive = false;
         _sinkOpened = false;
         Volatile.Write(ref _lastInputDbfs, AudioLevelMeter.MinDbfs);
+
+        await _pcAudioFeature.SetExcludeSelfProcessAsync(true, ct).ConfigureAwait(false);
 
         var runCts = new CancellationTokenSource();
         var sessionRxCts = new CancellationTokenSource();
@@ -90,9 +89,10 @@ public sealed class PhoneAudioFeature : IFeature
             _sessionRxCts = sessionRxCts;
         }
 
+        _streamActive = true;
         Transition(FeatureState.Active, "ready");
+
         _rxTask = Task.Run(() => ReceiveAudioLoopAsync(session, sessionRxCts.Token), CancellationToken.None);
-        _controlRxTask = Task.Run(() => ReceiveControlLoopAsync(session, sessionRxCts.Token), CancellationToken.None);
         _pumpTask = Task.Run(() => PlaybackPumpLoopAsync(runCts.Token), CancellationToken.None);
         _statsTask = Task.Run(() => StatsLogLoopAsync(runCts.Token), CancellationToken.None);
     }
@@ -101,21 +101,18 @@ public sealed class PhoneAudioFeature : IFeature
     {
         CancellationTokenSource? oldRxCts;
         Task? oldRxTask;
-        Task? oldControlTask;
         bool shouldStart = false;
 
         lock (_gate)
         {
-            if (_runCts is null)
+            if (_runCts is null || !_streamActive)
             {
                 shouldStart = true;
             }
             oldRxCts = _sessionRxCts;
             oldRxTask = _rxTask;
-            oldControlTask = _controlRxTask;
             _sessionRxCts = null;
             _rxTask = null;
-            _controlRxTask = null;
         }
 
         if (shouldStart)
@@ -127,8 +124,10 @@ public sealed class PhoneAudioFeature : IFeature
         if (oldRxCts is not null)
         {
             oldRxCts.Cancel();
-            var rxTasks = new[] { oldRxTask, oldControlTask }.Where(t => t is not null).Cast<Task>();
-            try { await Task.WhenAll(rxTasks).WaitAsync(TimeSpan.FromSeconds(1), ct).ConfigureAwait(false); } catch { /* ignore */ }
+            if (oldRxTask is not null)
+            {
+                try { await oldRxTask.WaitAsync(TimeSpan.FromSeconds(1), ct).ConfigureAwait(false); } catch { /* ignore */ }
+            }
             oldRxCts.Dispose();
         }
 
@@ -140,16 +139,7 @@ public sealed class PhoneAudioFeature : IFeature
         }
 
         _rxTask = Task.Run(() => ReceiveAudioLoopAsync(session, nextRxCts.Token), CancellationToken.None);
-        _controlRxTask = Task.Run(() => ReceiveControlLoopAsync(session, nextRxCts.Token), CancellationToken.None);
-        _logger.LogInformation("PhoneAudioFeature migrated seamlessly to session={SessionId} (streaming={Streaming})",
-            session.SessionId, _streamActive);
-
-        if (_streamActive)
-        {
-            var audioParams = new AudioParams(SampleRate, ChannelsCount, AudioParams.CodecPcm16);
-            await SendControlAsync(session, new ControlMessage.StartFeature(FeatureId, audioParams.ToJsonObject()), ct)
-                .ConfigureAwait(false);
-        }
+        _logger.LogInformation("PhoneAudioFeature migrated seamlessly to session={SessionId}", session.SessionId);
     }
 
     public async Task StopAsync(CancellationToken ct = default)
@@ -157,7 +147,6 @@ public sealed class PhoneAudioFeature : IFeature
         CancellationTokenSource? cts;
         CancellationTokenSource? rxCts;
         Task? rxTask;
-        Task? controlTask;
         Task? pumpTask;
         Task? statsTask;
 
@@ -166,14 +155,12 @@ public sealed class PhoneAudioFeature : IFeature
             cts = _runCts;
             rxCts = _sessionRxCts;
             rxTask = _rxTask;
-            controlTask = _controlRxTask;
             pumpTask = _pumpTask;
             statsTask = _statsTask;
 
             _runCts = null;
             _sessionRxCts = null;
             _rxTask = null;
-            _controlRxTask = null;
             _pumpTask = null;
             _statsTask = null;
             _session = null;
@@ -185,7 +172,7 @@ public sealed class PhoneAudioFeature : IFeature
         if (cts is not null)
         {
             cts.Cancel();
-            var tasks = new[] { rxTask, controlTask, pumpTask, statsTask }.Where(t => t is not null).Cast<Task>();
+            var tasks = new[] { rxTask, pumpTask, statsTask }.Where(t => t is not null).Cast<Task>();
             try { await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(2), ct).ConfigureAwait(false); } catch { /* ignore */ }
             cts.Dispose();
         }
@@ -206,51 +193,6 @@ public sealed class PhoneAudioFeature : IFeature
         }
     }
 
-    public async Task RequestStartPhoneAudioAsync(CancellationToken ct = default)
-    {
-        ISession? session;
-        lock (_gate) session = _session;
-        if (session is null)
-        {
-            _logger.LogWarning("Cannot start phone audio: no active session");
-            return;
-        }
-
-        // Switch PcAudio loopback to process-excluding mode before phone audio starts arriving.
-        await _pcAudioFeature.SetExcludeSelfProcessAsync(true, ct).ConfigureAwait(false);
-
-        var audioParams = new AudioParams(SampleRate, ChannelsCount, AudioParams.CodecPcm16);
-        Volatile.Write(ref _suppressIncomingUntilTicks, 0);
-        await SendControlAsync(session, new ControlMessage.StartFeature(FeatureId, audioParams.ToJsonObject()), ct)
-            .ConfigureAwait(false);
-        _logger.LogInformation("Sent StartFeature(phoneAudio) 48000Hz/2ch/pcm16 to phone");
-    }
-
-    public async Task RequestStopPhoneAudioAsync(CancellationToken ct = default)
-    {
-        ISession? session;
-        lock (_gate) session = _session;
-
-        Volatile.Write(ref _suppressIncomingUntilTicks, Environment.TickCount64 + 500);
-        _streamActive = false;
-        _jitterBuffer.Reset();
-
-        await _pcAudioFeature.SetExcludeSelfProcessAsync(false, ct).ConfigureAwait(false);
-
-        if (_sinkOpened)
-        {
-            await _renderSink.CloseAsync(ct).ConfigureAwait(false);
-            _sinkOpened = false;
-        }
-
-        if (session is not null)
-        {
-            await SendControlAsync(session, new ControlMessage.StopFeature(FeatureId), ct).ConfigureAwait(false);
-            _logger.LogInformation("Sent StopFeature(phoneAudio) to phone");
-            Transition(FeatureState.Active, "ready");
-        }
-    }
-
     private async Task ReceiveAudioLoopAsync(ISession session, CancellationToken ct)
     {
         long lastFrameTicks = 0;
@@ -258,13 +200,10 @@ public sealed class PhoneAudioFeature : IFeature
         {
             await foreach (var frame in session.IncomingFramesAsync(Channels.PhoneAudio, ct).ConfigureAwait(false))
             {
-                if (Environment.TickCount64 < Volatile.Read(ref _suppressIncomingUntilTicks))
-                {
-                    continue;
-                }
+                if (!_streamActive) continue;
 
                 long nowTicks = System.Diagnostics.Stopwatch.GetTimestamp();
-                if (lastFrameTicks > 0 && _streamActive)
+                if (lastFrameTicks > 0)
                 {
                     double gapMs = (nowTicks - lastFrameTicks) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                     if (gapMs > 80.0)
@@ -277,12 +216,6 @@ public sealed class PhoneAudioFeature : IFeature
                 if (!_sinkOpened)
                 {
                     await EnsureSinkOpenedAsync(ct).ConfigureAwait(false);
-                }
-
-                if (!_streamActive)
-                {
-                    _streamActive = true;
-                    await _pcAudioFeature.SetExcludeSelfProcessAsync(true, ct).ConfigureAwait(false);
                 }
 
                 bool isGap = (frame.Flags & ProtocolConstants.FlagGapOrSilence) != 0 && frame.Payload.Length == 0;
@@ -304,51 +237,6 @@ public sealed class PhoneAudioFeature : IFeature
         {
             _logger.LogError(ex, "PhoneAudioFeature audio receive loop failed");
         }
-    }
-
-    private async Task ReceiveControlLoopAsync(ISession session, CancellationToken ct)
-    {
-        try
-        {
-            await foreach (var frame in session.IncomingFramesAsync(Channels.Control, ct).ConfigureAwait(false))
-            {
-                if (frame.Kind != 0) continue;
-                ControlMessage msg;
-                try { msg = ControlJson.Decode(frame.Payload); }
-                catch { continue; }
-
-                if (msg is ControlMessage.FeatureState fs &&
-                    string.Equals(fs.Feature, FeatureId, StringComparison.Ordinal))
-                {
-                    _logger.LogInformation("Phone PhoneAudioFeature state={State} detail={Detail}", fs.State, fs.Detail ?? "");
-                    if (string.Equals(fs.State, "running", StringComparison.OrdinalIgnoreCase))
-                    {
-                        Volatile.Write(ref _suppressIncomingUntilTicks, 0);
-                        await _pcAudioFeature.SetExcludeSelfProcessAsync(true, ct).ConfigureAwait(false);
-                        Transition(FeatureState.Active, "streaming->default-render");
-                    }
-                    else if (string.Equals(fs.State, "needs_user_action", StringComparison.OrdinalIgnoreCase))
-                    {
-                        string reason = string.IsNullOrWhiteSpace(fs.Detail) ? "MEDIA_PROJECTION_CONSENT" : fs.Detail;
-                        await _pcAudioFeature.SetExcludeSelfProcessAsync(false, ct).ConfigureAwait(false);
-                        Transition(FeatureState.NeedsUserAction(reason));
-                    }
-                    else if (string.Equals(fs.State, "stopped", StringComparison.OrdinalIgnoreCase))
-                    {
-                        _streamActive = false;
-                        _jitterBuffer.Reset();
-                        await _pcAudioFeature.SetExcludeSelfProcessAsync(false, ct).ConfigureAwait(false);
-                        if (_sinkOpened)
-                        {
-                            await _renderSink.CloseAsync(CancellationToken.None).ConfigureAwait(false);
-                            _sinkOpened = false;
-                        }
-                        Transition(FeatureState.Active, $"stopped({fs.Detail ?? "remote"})");
-                    }
-                }
-            }
-        }
-        catch (OperationCanceledException) { /* normal shutdown */ }
     }
 
     private async Task PlaybackPumpLoopAsync(CancellationToken ct)
@@ -387,7 +275,7 @@ public sealed class PhoneAudioFeature : IFeature
         {
             while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
             {
-                if (!_streamActive) continue;
+                if (!_streamActive || !_sinkOpened) continue;
 
                 var stats = _jitterBuffer.GetStats();
                 double dbfs = Volatile.Read(ref _lastInputDbfs);
@@ -426,18 +314,6 @@ public sealed class PhoneAudioFeature : IFeature
         }
     }
 
-    private static Task SendControlAsync(ISession session, ControlMessage msg, CancellationToken ct)
-    {
-        byte[] payload = ControlJson.Encode(msg);
-        var frame = new Frame(
-            channel: Channels.Control,
-            kind: 0,
-            flags: 0,
-            timestampUs: (ulong)(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() * 1000L),
-            payload: payload);
-        return session.SendFrameAsync(frame, ct);
-    }
-
     private void Transition(FeatureState next, string? detailOverride = null)
     {
         FeatureState prev;
@@ -445,6 +321,7 @@ public sealed class PhoneAudioFeature : IFeature
         lock (_gate)
         {
             prev = _state;
+            if (prev == resolved) return;
             _state = resolved;
         }
         _logger.LogInformation("Feature '{FeatureId}' state: {Previous} -> {Next}", Id, prev, resolved);

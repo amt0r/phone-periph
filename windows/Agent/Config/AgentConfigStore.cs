@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
+using PhonePeriph.Protocol;
 
 namespace PhonePeriph.Agent.Config;
 
@@ -58,16 +59,7 @@ public sealed class AgentConfigModel
     public string WavSinkOutputPath { get; set; } = string.Empty;
 
     [JsonPropertyName("settings")]
-    public SettingsSection Settings { get; set; } = new();
-}
-
-public sealed class SettingsSection
-{
-    [JsonPropertyName("version")]
-    public long Version { get; set; } = 1;
-
-    [JsonPropertyName("doc")]
-    public JsonObject Doc { get; set; } = new();
+    public JsonObject Settings { get; set; } = SettingsDocument.Default().ToStorageJsonObject();
 }
 
 public sealed class AgentConfigStore : ISettingsStore
@@ -96,6 +88,7 @@ public sealed class AgentConfigStore : ISettingsStore
     public string? FirstRunSecret { get; private set; }
 
     public event Action<SettingsSnapshot>? SettingsChanged;
+    public event Action<SettingsDocument>? SharedSettingsChanged;
 
     public async Task<AgentConfigModel> LoadOrCreateAsync(CancellationToken ct = default)
     {
@@ -160,11 +153,12 @@ public sealed class AgentConfigStore : ISettingsStore
                 ? "CABLE Input"
                 : config.VirtualMicDeviceName;
             config.WavSinkOutputPath ??= string.Empty;
-            config.Settings ??= new SettingsSection();
-            config.Settings.Doc ??= new JsonObject();
-            if (config.Settings.Version < 1)
+            config.Settings ??= SettingsDocument.Default().ToStorageJsonObject();
+            var normalizedSettings = SettingsDocument.FromStorageJsonObject(config.Settings);
+            var normalizedSettingsJson = normalizedSettings.ToStorageJsonObject();
+            if (!SettingsSync.JsonEquals(config.Settings, normalizedSettingsJson))
             {
-                config.Settings.Version = 1;
+                config.Settings = normalizedSettingsJson;
                 createdOrUpdated = true;
             }
 
@@ -177,7 +171,7 @@ public sealed class AgentConfigStore : ISettingsStore
             else
             {
                 _logger.LogInformation("Loaded config.json from {Path} (deviceId={DeviceId}, deviceName={DeviceName}, settingsVersion={Version})",
-                    _paths.ConfigFilePath, config.DeviceId, config.DeviceName, config.Settings.Version);
+                    _paths.ConfigFilePath, config.DeviceId, config.DeviceName, normalizedSettings.Version);
             }
 
             _cached = config;
@@ -191,31 +185,48 @@ public sealed class AgentConfigStore : ISettingsStore
 
     public async Task<SettingsSnapshot> GetSettingsAsync(CancellationToken ct = default)
     {
-        var config = await LoadOrCreateAsync(ct).ConfigureAwait(false);
-        return new SettingsSnapshot(config.Settings.Version, (JsonObject)config.Settings.Doc.DeepClone());
+        var shared = await GetSharedSettingsAsync(ct).ConfigureAwait(false);
+        return new SettingsSnapshot(shared.Version, shared.ContentDoc);
     }
 
     public async Task SaveSettingsAsync(long version, JsonObject doc, CancellationToken ct = default)
     {
+        var config = await LoadOrCreateAsync(ct).ConfigureAwait(false);
+        var shared = new SettingsDocument(version, config.DeviceId, SettingsDocument.NormalizeContentDoc(doc));
+        await SaveSharedSettingsAsync(shared, ct).ConfigureAwait(false);
+    }
+
+    public async Task<SettingsDocument> GetSharedSettingsAsync(CancellationToken ct = default)
+    {
+        var config = await LoadOrCreateAsync(ct).ConfigureAwait(false);
+        return SettingsDocument.FromStorageJsonObject(config.Settings);
+    }
+
+    public async Task SaveSharedSettingsAsync(SettingsDocument document, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        SettingsDocument normalized = new(
+            document.Version,
+            document.UpdatedBy,
+            SettingsDocument.NormalizeContentDoc(document.ContentDoc));
+
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             var config = _cached ?? new AgentConfigModel();
-            config.Settings = new SettingsSection
-            {
-                Version = version,
-                Doc = (JsonObject)doc.DeepClone()
-            };
+            config.Settings = normalized.ToStorageJsonObject();
             await WriteConfigInternalAsync(config, ct).ConfigureAwait(false);
             _cached = config;
-            _logger.LogInformation("Updated settings in config.json (version={Version})", version);
+            _logger.LogInformation("Updated settings in config.json (version={Version}, updatedBy={UpdatedBy})",
+                normalized.Version, normalized.UpdatedBy);
         }
         finally
         {
             _gate.Release();
         }
 
-        SettingsChanged?.Invoke(new SettingsSnapshot(version, (JsonObject)doc.DeepClone()));
+        SharedSettingsChanged?.Invoke(normalized);
+        SettingsChanged?.Invoke(new SettingsSnapshot(normalized.Version, normalized.ContentDoc));
     }
 
     public async Task SaveLastKnownEndpointAsync(string host, int port, string? deviceId, CancellationToken ct = default)

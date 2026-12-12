@@ -11,6 +11,7 @@ import com.phoneperiph.protocol.ProtocolConstants
 import com.phoneperiph.protocol.ProtocolException
 import com.phoneperiph.transport.Transport
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -25,6 +26,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
@@ -82,7 +84,11 @@ class ProtocolSession(
         onBufferOverflow = BufferOverflow.DROP_OLDEST
     )
     private val handshakeChannel = Channel<ControlMessage>(capacity = 32)
+    private val postAuthReady = CompletableDeferred<Unit>()
     private val channelFlows = ConcurrentHashMap<Int, MutableSharedFlow<Frame>>()
+    private val controlPendingLock = Any()
+    private val pendingControlFrames = ArrayDeque<Frame>()
+    private var controlSubscriberAttached = false
 
     private val decoder = FrameDecoder()
     private val closed = AtomicBoolean(false)
@@ -129,7 +135,23 @@ class ProtocolSession(
         target.send(frame)
     }
 
-    override fun incomingFrames(channel: Int): Flow<Frame> = getOrCreateChannelFlow(channel)
+    override fun incomingFrames(channel: Int): Flow<Frame> {
+        val shared = getOrCreateChannelFlow(channel)
+        if (channel != Channels.CONTROL) return shared
+        return shared.onSubscription {
+            val backlog = synchronized(controlPendingLock) {
+                if (!controlSubscriberAttached) {
+                    controlSubscriberAttached = true
+                    pendingControlFrames.toList().also { pendingControlFrames.clear() }
+                } else {
+                    emptyList()
+                }
+            }
+            for (frame in backlog) {
+                emit(frame)
+            }
+        }
+    }
 
     override suspend fun close(reason: String) {
         if (!closed.compareAndSet(false, true)) return
@@ -140,6 +162,7 @@ class ProtocolSession(
         highPriorityQueue.close()
         normalPriorityQueue.close()
         handshakeChannel.close()
+        postAuthReady.cancel()
         withContext(NonCancellable) {
             runCatching { transport.close() }
         }
@@ -211,6 +234,7 @@ class ProtocolSession(
         awaitHandshakeMessage<ControlMessage.AuthOk>("AuthOk")
 
         _state.value = SessionState.Authenticated(peerHello.deviceId, peerHello.deviceName)
+        postAuthReady.complete(Unit)
         log('I', TAG, "Session $sessionId authenticated peer=${peerHello.deviceName} (${peerHello.deviceId})")
         startPingAndStatsLoops()
     }
@@ -341,6 +365,9 @@ class ProtocolSession(
                     throw ProtocolException("Control message ${msg::class.simpleName} received before AuthOk")
                 }
                 handshakeChannel.trySend(msg)
+                if (msg is ControlMessage.AuthOk) {
+                    postAuthReady.await()
+                }
                 return
             }
 
@@ -362,7 +389,20 @@ class ProtocolSession(
                 }
                 else -> Unit
             }
-            getOrCreateChannelFlow(Channels.CONTROL).tryEmit(frame)
+            val buffered = synchronized(controlPendingLock) {
+                if (!controlSubscriberAttached) {
+                    if (pendingControlFrames.size >= MAX_PENDING_CONTROL_FRAMES) {
+                        pendingControlFrames.removeFirst()
+                    }
+                    pendingControlFrames.addLast(frame)
+                    true
+                } else {
+                    false
+                }
+            }
+            if (!buffered) {
+                getOrCreateChannelFlow(Channels.CONTROL).tryEmit(frame)
+            }
         } else {
             if (_state.value !is SessionState.Authenticated) {
                 log('W', TAG, "Ignoring pre-auth frame on channel=${frame.channel}")
@@ -414,6 +454,7 @@ class ProtocolSession(
         private const val READ_BUFFER_SIZE = 16 * 1024
         private const val QUEUE_CAPACITY = 256
         private const val NORMAL_QUEUE_CAPACITY = 32
+        private const val MAX_PENDING_CONTROL_FRAMES = 64
         const val DEFAULT_HANDSHAKE_TIMEOUT_MS = 10_000L
         const val DEFAULT_WRITE_TIMEOUT_MS = 5_000L
         const val DEFAULT_PING_INTERVAL_MS = 1_000L

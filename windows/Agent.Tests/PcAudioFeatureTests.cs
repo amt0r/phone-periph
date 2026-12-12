@@ -54,7 +54,6 @@ public sealed class PcAudioFeatureTests : IDisposable
         var session = new FakeSession();
 
         await feature.StartAsync(session);
-        await feature.RequestStartPcAudioAsync();
 
         // Wait ~90 ms so at least 2 gap-marker frames are emitted at 20 ms cadence.
         await Task.Delay(90);
@@ -81,7 +80,6 @@ public sealed class PcAudioFeatureTests : IDisposable
         Assert.Equal(0x12, audioFrames[0].Payload[0]);
         Assert.Equal(0x34, audioFrames[0].Payload[1]);
 
-        await feature.RequestStopPcAudioAsync();
         await feature.StopAsync();
     }
 

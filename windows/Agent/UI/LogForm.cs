@@ -4,6 +4,7 @@ using PhonePeriph.Agent.Config;
 using PhonePeriph.Agent.Features;
 using PhonePeriph.Agent.Logging;
 using PhonePeriph.Agent.Session;
+using PhonePeriph.Protocol;
 
 namespace PhonePeriph.Agent.UI;
 
@@ -12,41 +13,40 @@ public sealed class LogForm : Form
     private readonly LogBuffer _logBuffer;
     private readonly AgentConfigStore _configStore;
     private readonly ConnectionManager _connectionManager;
-    private readonly IFeatureRegistry _featureRegistry;
-    private readonly MicFeature _micFeature;
-    private readonly PcAudioFeature _pcAudioFeature;
-    private readonly PhoneAudioFeature _phoneAudioFeature;
+    private readonly FeatureOrchestrator _orchestrator;
     private readonly ILogger<LogForm> _logger;
 
     private readonly Label _statusLabel;
     private readonly Label _featuresLabel;
+    private readonly CheckBox _micCheckBox;
+    private readonly CheckBox _pcAudioCheckBox;
+    private readonly CheckBox _phoneAudioCheckBox;
+    private readonly ComboBox _micSourceCombo;
+    private readonly NumericUpDown _micGainNumeric;
+    private readonly NumericUpDown _mouseSensitivityNumeric;
+    private readonly NumericUpDown _mouseDeadzoneNumeric;
     private readonly TextBox _logBox;
     private Panel? _secretPanel;
     private Button? _copySecretButton;
     private bool _allowClose;
+    private bool _suppressUiEvents;
 
     public LogForm(
         LogBuffer logBuffer,
         AgentConfigStore configStore,
         ConnectionManager connectionManager,
-        IFeatureRegistry featureRegistry,
-        MicFeature micFeature,
-        PcAudioFeature pcAudioFeature,
-        PhoneAudioFeature phoneAudioFeature,
+        FeatureOrchestrator orchestrator,
         ILogger<LogForm> logger)
     {
         _logBuffer = logBuffer;
         _configStore = configStore;
         _connectionManager = connectionManager;
-        _featureRegistry = featureRegistry;
-        _micFeature = micFeature;
-        _pcAudioFeature = pcAudioFeature;
-        _phoneAudioFeature = phoneAudioFeature;
+        _orchestrator = orchestrator;
         _logger = logger;
 
-        Text = "PhonePeriph Agent — Log & State";
-        Size = new Size(860, 560);
-        MinimumSize = new Size(640, 400);
+        Text = "PhonePeriph Agent — Log & Settings";
+        Size = new Size(920, 600);
+        MinimumSize = new Size(680, 420);
         StartPosition = FormStartPosition.CenterScreen;
 
         var topPanel = new Panel
@@ -81,32 +81,121 @@ public sealed class LogForm : Form
         stack.Controls.Add(_statusLabel);
         stack.Controls.Add(_featuresLabel);
 
-        var controlsBar = new FlowLayoutPanel
+        var audioBar = new FlowLayoutPanel
         {
             AutoSize = true,
             FlowDirection = FlowDirection.LeftToRight,
             WrapContents = false,
             Margin = new Padding(0, 4, 0, 2)
         };
-        var startMicButton = new Button { Text = "Start Mic", AutoSize = true };
-        startMicButton.Click += async (_, _) => await _micFeature.RequestStartMicAsync();
-        var stopMicButton = new Button { Text = "Stop Mic", AutoSize = true };
-        stopMicButton.Click += async (_, _) => await _micFeature.RequestStopMicAsync();
-        var startPcAudioButton = new Button { Text = "Start PC Audio", AutoSize = true };
-        startPcAudioButton.Click += async (_, _) => await _pcAudioFeature.RequestStartPcAudioAsync();
-        var stopPcAudioButton = new Button { Text = "Stop PC Audio", AutoSize = true };
-        stopPcAudioButton.Click += async (_, _) => await _pcAudioFeature.RequestStopPcAudioAsync();
-        var startPhoneAudioButton = new Button { Text = "Start Phone Audio", AutoSize = true };
-        startPhoneAudioButton.Click += async (_, _) => await _phoneAudioFeature.RequestStartPhoneAudioAsync();
-        var stopPhoneAudioButton = new Button { Text = "Stop Phone Audio", AutoSize = true };
-        stopPhoneAudioButton.Click += async (_, _) => await _phoneAudioFeature.RequestStopPhoneAudioAsync();
-        controlsBar.Controls.Add(startMicButton);
-        controlsBar.Controls.Add(stopMicButton);
-        controlsBar.Controls.Add(startPcAudioButton);
-        controlsBar.Controls.Add(stopPcAudioButton);
-        controlsBar.Controls.Add(startPhoneAudioButton);
-        controlsBar.Controls.Add(stopPhoneAudioButton);
-        stack.Controls.Add(controlsBar);
+
+        _micCheckBox = new CheckBox { Text = "Mic", AutoSize = true, Margin = new Padding(0, 4, 10, 0) };
+        _micCheckBox.CheckedChanged += (_, _) =>
+        {
+            if (_suppressUiEvents) return;
+            bool enabled = _micCheckBox.Checked;
+            _ = RunSettingsUpdateAsync(() => _orchestrator.SetFeatureEnabledAsync(MicFeature.FeatureId, enabled));
+        };
+
+        _pcAudioCheckBox = new CheckBox { Text = "PC Audio", AutoSize = true, Margin = new Padding(0, 4, 10, 0) };
+        _pcAudioCheckBox.CheckedChanged += (_, _) =>
+        {
+            if (_suppressUiEvents) return;
+            bool enabled = _pcAudioCheckBox.Checked;
+            _ = RunSettingsUpdateAsync(() => _orchestrator.SetFeatureEnabledAsync(PcAudioFeature.FeatureId, enabled));
+        };
+
+        _phoneAudioCheckBox = new CheckBox { Text = "Phone Audio", AutoSize = true, Margin = new Padding(0, 4, 14, 0) };
+        _phoneAudioCheckBox.CheckedChanged += (_, _) =>
+        {
+            if (_suppressUiEvents) return;
+            bool enabled = _phoneAudioCheckBox.Checked;
+            _ = RunSettingsUpdateAsync(() => _orchestrator.SetFeatureEnabledAsync(PhoneAudioFeature.FeatureId, enabled));
+        };
+
+        var micSourceLabel = new Label { Text = "Mic Source:", AutoSize = true, Margin = new Padding(4, 5, 4, 0) };
+        _micSourceCombo = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            Width = 155
+        };
+        _micSourceCombo.Items.AddRange(["MIC", "VOICE_COMMUNICATION"]);
+        _micSourceCombo.SelectedIndexChanged += (_, _) =>
+        {
+            if (_suppressUiEvents || _micSourceCombo.SelectedItem is not string src) return;
+            _ = RunSettingsUpdateAsync(() => _orchestrator.SetMicSourceAsync(src));
+        };
+
+        var micGainLabel = new Label { Text = "Mic Gain:", AutoSize = true, Margin = new Padding(10, 5, 4, 0) };
+        _micGainNumeric = new NumericUpDown
+        {
+            Minimum = 0.00m,
+            Maximum = 4.00m,
+            DecimalPlaces = 2,
+            Increment = 0.10m,
+            Width = 70
+        };
+        _micGainNumeric.ValueChanged += (_, _) =>
+        {
+            if (_suppressUiEvents) return;
+            double gain = (double)_micGainNumeric.Value;
+            _ = RunSettingsUpdateAsync(() => _orchestrator.SetMicGainAsync(gain));
+        };
+
+        audioBar.Controls.Add(_micCheckBox);
+        audioBar.Controls.Add(_pcAudioCheckBox);
+        audioBar.Controls.Add(_phoneAudioCheckBox);
+        audioBar.Controls.Add(micSourceLabel);
+        audioBar.Controls.Add(_micSourceCombo);
+        audioBar.Controls.Add(micGainLabel);
+        audioBar.Controls.Add(_micGainNumeric);
+        stack.Controls.Add(audioBar);
+
+        var mouseBar = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            Margin = new Padding(0, 2, 0, 2)
+        };
+
+        var sensLabel = new Label { Text = "Mouse Sensitivity:", AutoSize = true, Margin = new Padding(0, 5, 4, 0) };
+        _mouseSensitivityNumeric = new NumericUpDown
+        {
+            Minimum = 0.05m,
+            Maximum = 20.00m,
+            DecimalPlaces = 2,
+            Increment = 0.10m,
+            Width = 76
+        };
+        _mouseSensitivityNumeric.ValueChanged += (_, _) =>
+        {
+            if (_suppressUiEvents) return;
+            double sens = (double)_mouseSensitivityNumeric.Value;
+            _ = RunSettingsUpdateAsync(() => _orchestrator.SetMouseSensitivityAsync(sens));
+        };
+
+        var deadzoneLabel = new Label { Text = "Mouse Deadzone:", AutoSize = true, Margin = new Padding(12, 5, 4, 0) };
+        _mouseDeadzoneNumeric = new NumericUpDown
+        {
+            Minimum = 0.000m,
+            Maximum = 1.000m,
+            DecimalPlaces = 3,
+            Increment = 0.010m,
+            Width = 76
+        };
+        _mouseDeadzoneNumeric.ValueChanged += (_, _) =>
+        {
+            if (_suppressUiEvents) return;
+            double dz = (double)_mouseDeadzoneNumeric.Value;
+            _ = RunSettingsUpdateAsync(() => _orchestrator.SetMouseDeadzoneAsync(dz));
+        };
+
+        mouseBar.Controls.Add(sensLabel);
+        mouseBar.Controls.Add(_mouseSensitivityNumeric);
+        mouseBar.Controls.Add(deadzoneLabel);
+        mouseBar.Controls.Add(_mouseDeadzoneNumeric);
+        stack.Controls.Add(mouseBar);
 
         if (!string.IsNullOrEmpty(_configStore.FirstRunSecret))
         {
@@ -132,10 +221,15 @@ public sealed class LogForm : Form
         Controls.Add(topPanel);
 
         _logBuffer.LineAdded += OnLogLineAdded;
-        _featureRegistry.FeatureStateChanged += OnFeatureStateChanged;
         _connectionManager.StatusChanged += OnConnectionStatusChanged;
+        _orchestrator.SettingsChanged += OnSettingsChanged;
+        _orchestrator.StatesChanged += OnOrchestratorStatesChanged;
 
-        Load += async (_, _) => await RefreshHeaderAsync();
+        Load += async (_, _) =>
+        {
+            ApplySettingsToControls(_orchestrator.CurrentSettings);
+            await RefreshHeaderAsync();
+        };
     }
 
     public void ForceClose()
@@ -154,8 +248,9 @@ public sealed class LogForm : Form
         }
 
         _logBuffer.LineAdded -= OnLogLineAdded;
-        _featureRegistry.FeatureStateChanged -= OnFeatureStateChanged;
         _connectionManager.StatusChanged -= OnConnectionStatusChanged;
+        _orchestrator.SettingsChanged -= OnSettingsChanged;
+        _orchestrator.StatesChanged -= OnOrchestratorStatesChanged;
         base.OnFormClosing(e);
     }
 
@@ -165,7 +260,21 @@ public sealed class LogForm : Form
         if (Visible)
         {
             LoadSnapshot();
+            ApplySettingsToControls(_orchestrator.CurrentSettings);
             UpdateFeaturesLabel();
+            _ = RefreshHeaderAsync();
+        }
+    }
+
+    private async Task RunSettingsUpdateAsync(Func<Task> action)
+    {
+        try
+        {
+            await action().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed updating setting from LogForm");
         }
     }
 
@@ -226,8 +335,12 @@ public sealed class LogForm : Form
                 ? (string.IsNullOrWhiteSpace(cfg.PhoneHost) ? "(auto)" : cfg.PhoneHost)
                 : cfg.LastKnownHost);
             var transport = st.ResolverId ?? st.TransportId ?? "none";
+            var settings = _orchestrator.CurrentSettings;
+            string shortBy = string.IsNullOrWhiteSpace(settings.UpdatedBy)
+                ? "none"
+                : (settings.UpdatedBy.Length <= 12 ? settings.UpdatedBy : settings.UpdatedBy[..12]);
             _statusLabel.Text =
-                $"State: {st.State} [{transport}]  |  Host: {host}  |  Name: {cfg.DeviceName}  |  Settings v{cfg.Settings.Version}";
+                $"State: {st.State} [{transport}]  |  Host: {host}  |  Name: {cfg.DeviceName}  |  Settings v{settings.Version} (by {shortBy})";
             UpdateFeaturesLabel();
         }
         catch (Exception ex)
@@ -236,18 +349,56 @@ public sealed class LogForm : Form
         }
     }
 
-    private void OnConnectionStatusChanged(ConnectionStatus status)
+    private void OnConnectionStatusChanged(ConnectionStatus status) =>
+        RunOnUi(() => _ = RefreshHeaderAsync());
+
+    private void OnSettingsChanged(SettingsDocument settings) =>
+        RunOnUi(() =>
+        {
+            ApplySettingsToControls(settings);
+            _ = RefreshHeaderAsync();
+        });
+
+    private void OnOrchestratorStatesChanged() =>
+        RunOnUi(UpdateFeaturesLabel);
+
+    private void RunOnUi(Action action)
     {
         if (IsDisposed || !IsHandleCreated) return;
         if (InvokeRequired)
         {
-            BeginInvoke(() => _ = RefreshHeaderAsync());
+            BeginInvoke(action);
         }
         else
         {
-            _ = RefreshHeaderAsync();
+            action();
         }
     }
+
+    private void ApplySettingsToControls(SettingsDocument settings)
+    {
+        _suppressUiEvents = true;
+        try
+        {
+            _micCheckBox.Checked = settings.MicEnabled;
+            _pcAudioCheckBox.Checked = settings.PcAudioEnabled;
+            _phoneAudioCheckBox.Checked = settings.PhoneAudioEnabled;
+
+            int idx = _micSourceCombo.Items.IndexOf(settings.MicSource);
+            _micSourceCombo.SelectedIndex = idx >= 0 ? idx : 0;
+
+            _micGainNumeric.Value = ClampDecimal((decimal)settings.MicGain, _micGainNumeric.Minimum, _micGainNumeric.Maximum);
+            _mouseSensitivityNumeric.Value = ClampDecimal((decimal)settings.MouseSensitivity, _mouseSensitivityNumeric.Minimum, _mouseSensitivityNumeric.Maximum);
+            _mouseDeadzoneNumeric.Value = ClampDecimal((decimal)settings.MouseDeadzone, _mouseDeadzoneNumeric.Minimum, _mouseDeadzoneNumeric.Maximum);
+        }
+        finally
+        {
+            _suppressUiEvents = false;
+        }
+    }
+
+    private static decimal ClampDecimal(decimal val, decimal min, decimal max) =>
+        val < min ? min : (val > max ? max : val);
 
     private void LoadSnapshot()
     {
@@ -259,19 +410,8 @@ public sealed class LogForm : Form
         _logBox.ScrollToCaret();
     }
 
-    private void OnLogLineAdded(string line)
-    {
-        if (IsDisposed || !IsHandleCreated) return;
-
-        if (InvokeRequired)
-        {
-            BeginInvoke(() => AppendLineToBox(line));
-        }
-        else
-        {
-            AppendLineToBox(line);
-        }
-    }
+    private void OnLogLineAdded(string line) =>
+        RunOnUi(() => AppendLineToBox(line));
 
     private void AppendLineToBox(string line)
     {
@@ -279,31 +419,16 @@ public sealed class LogForm : Form
         _logBox.AppendText(line + Environment.NewLine);
     }
 
-    private void OnFeatureStateChanged(string featureId, FeatureState state)
-    {
-        if (IsDisposed || !IsHandleCreated) return;
-
-        if (InvokeRequired)
-        {
-            BeginInvoke(UpdateFeaturesLabel);
-        }
-        else
-        {
-            UpdateFeaturesLabel();
-        }
-    }
-
     private void UpdateFeaturesLabel()
     {
-        var states = _featureRegistry.States;
-        if (states.Count == 0)
+        var local = _orchestrator.LocalStates;
+        var remote = _orchestrator.RemoteStates;
+        var parts = FeatureOrchestrator.ManagedFeatures.Select(id =>
         {
-            _featuresLabel.Text = "Features: (none)";
-            return;
-        }
-
-        var formatted = string.Join(", ", states.OrderBy(kv => kv.Key, StringComparer.Ordinal)
-            .Select(kv => $"{kv.Key}={kv.Value}"));
-        _featuresLabel.Text = $"Features: {formatted}";
+            var l = local.GetValueOrDefault(id, FeatureState.Off);
+            var r = remote.GetValueOrDefault(id, FeatureState.Off);
+            return $"{id}: L={l}/R={r}";
+        });
+        _featuresLabel.Text = $"Features: {string.Join("  |  ", parts)}";
     }
 }

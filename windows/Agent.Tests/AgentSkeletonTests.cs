@@ -6,6 +6,7 @@ using PhonePeriph.Agent.Config;
 using PhonePeriph.Agent.Features;
 using PhonePeriph.Agent.Logging;
 using PhonePeriph.Agent.Session;
+using PhonePeriph.Protocol;
 using Xunit;
 
 namespace PhonePeriph.Agent.Tests;
@@ -42,7 +43,9 @@ public sealed class AgentSkeletonTests : IDisposable
 
         var rawSecret = Convert.FromBase64String(first.Secret);
         Assert.Equal(32, rawSecret.Length);
-        Assert.Equal(1, first.Settings.Version);
+        var initialShared = SettingsDocument.FromStorageJsonObject(first.Settings);
+        Assert.Equal(0L, initialShared.Version);
+        Assert.False(initialShared.MicEnabled);
         Assert.True(File.Exists(paths.ConfigFilePath));
 
         var store2 = new AgentConfigStore(paths, NullLogger<AgentConfigStore>.Instance);
@@ -54,25 +57,44 @@ public sealed class AgentSkeletonTests : IDisposable
     }
 
     [Fact]
-    public async Task SettingsStore_SavesAndReloadsVersionAndDoc()
+    public async Task SettingsStore_SavesAndReloadsSharedSchemaAndPreservesUnknownFields()
     {
         var paths = new AgentPaths(_tempDir);
         var store = new AgentConfigStore(paths, NullLogger<AgentConfigStore>.Instance);
         await store.LoadOrCreateAsync();
 
-        var doc = new JsonObject
-        {
-            ["micGainDb"] = 0,
-            ["autoConnect"] = true
-        };
-        await store.SaveSettingsAsync(2, doc);
+        var doc = JsonNode.Parse("""
+            {
+              "version": 4,
+              "updatedBy": "pc-test",
+              "extraRoot": "keep-me",
+              "features": {
+                "mic": { "enabled": true, "source": "VOICE_COMMUNICATION", "gain": 1.4, "customMic": 9 },
+                "pcAudio": { "enabled": true },
+                "phoneAudio": { "enabled": false }
+              },
+              "mouse": { "sensitivity": 2.1, "deadzone": 0.08 },
+              "keyboard": { "extraKb": true }
+            }
+            """)!.AsObject();
+        var shared = SettingsDocument.FromStorageJsonObject(doc);
+        await store.SaveSharedSettingsAsync(shared);
 
         var reloadStore = new AgentConfigStore(paths, NullLogger<AgentConfigStore>.Instance);
-        var snapshot = await reloadStore.GetSettingsAsync();
+        var reloaded = await reloadStore.GetSharedSettingsAsync();
 
-        Assert.Equal(2, snapshot.Version);
-        Assert.Equal(0, snapshot.Doc["micGainDb"]?.GetValue<int>());
-        Assert.True(snapshot.Doc["autoConnect"]?.GetValue<bool>());
+        Assert.Equal(4L, reloaded.Version);
+        Assert.Equal("pc-test", reloaded.UpdatedBy);
+        Assert.True(reloaded.MicEnabled);
+        Assert.Equal("VOICE_COMMUNICATION", reloaded.MicSource);
+        Assert.Equal(1.4, reloaded.MicGain, 9);
+        Assert.True(reloaded.PcAudioEnabled);
+        Assert.False(reloaded.PhoneAudioEnabled);
+        Assert.Equal(2.1, reloaded.MouseSensitivity, 9);
+        Assert.Equal(0.08, reloaded.MouseDeadzone, 9);
+        Assert.Equal("keep-me", reloaded.ContentDoc["extraRoot"]!.GetValue<string>());
+        Assert.Equal(9, reloaded.ContentDoc["features"]!["mic"]!["customMic"]!.GetValue<int>());
+        Assert.True(reloaded.ContentDoc["keyboard"]!["extraKb"]!.GetValue<bool>());
     }
 
     [Fact]

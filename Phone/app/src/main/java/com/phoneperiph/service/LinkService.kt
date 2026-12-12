@@ -27,10 +27,13 @@ import com.phoneperiph.MainActivity
 import com.phoneperiph.R
 import com.phoneperiph.data.LinkConfigRepository
 import com.phoneperiph.data.LogBuffer
+import com.phoneperiph.feature.FeatureOrchestrator
 import com.phoneperiph.feature.FeatureRegistry
 import com.phoneperiph.feature.FeatureState
 import com.phoneperiph.feature.MicFeature
+import com.phoneperiph.feature.PcAudioFeature
 import com.phoneperiph.feature.PhoneAudioFeature
+import com.phoneperiph.feature.UserActionReason
 import com.phoneperiph.protocol.AuthHelper
 import com.phoneperiph.protocol.ProtocolException
 import com.phoneperiph.session.AuthRateLimiter
@@ -73,11 +76,11 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
 
     @Inject lateinit var logBuffer: LogBuffer
     @Inject lateinit var featureRegistry: FeatureRegistry
+    @Inject lateinit var featureOrchestrator: FeatureOrchestrator
     @Inject lateinit var repository: LinkConfigRepository
     @Inject lateinit var statusHolder: LinkServiceStatusHolder
     @Inject lateinit var micForegroundController: MicForegroundController
     @Inject lateinit var mediaProjectionForegroundController: MediaProjectionForegroundController
-    @Inject lateinit var micFeature: MicFeature
     @Inject lateinit var phoneAudioFeature: PhoneAudioFeature
     @Inject lateinit var nsdAdvertiser: NsdAdvertiser
 
@@ -106,6 +109,7 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
     private val networkTransports = ConcurrentHashMap<Network, String>()
     private val networkInterfaces = ConcurrentHashMap<Network, String>()
     private val networkIpv4s = ConcurrentHashMap<Network, List<String>>()
+    private val postedActionReasons = ConcurrentHashMap<String, UserActionReason>()
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -236,18 +240,22 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
 
         when (action) {
             ACTION_START_MIC -> {
-                logBuffer.i(
-                    TAG,
-                    "Received ACTION_START_MIC reason=$reason interactive=${isScreenInteractive()}"
-                )
+                logBuffer.i(TAG, "Received ACTION_START_MIC reason=$reason interactive=${isScreenInteractive()}")
                 serviceScope.launch {
-                    micFeature.startLocal(trigger = reason)
+                    featureOrchestrator.setFeatureEnabled(MicFeature.ID, true)
                 }
             }
             ACTION_STOP_MIC -> {
                 logBuffer.i(TAG, "Received ACTION_STOP_MIC reason=$reason")
                 serviceScope.launch {
-                    micFeature.stopLocal(trigger = reason)
+                    featureOrchestrator.setFeatureEnabled(MicFeature.ID, false)
+                }
+            }
+            ACTION_RETRY_FEATURE -> {
+                val featureId = intent.getStringExtra(EXTRA_USER_ACTION_FEATURE) ?: MicFeature.ID
+                logBuffer.i(TAG, "Received ACTION_RETRY_FEATURE feature=$featureId reason=$reason")
+                serviceScope.launch {
+                    featureOrchestrator.retryFeature(featureId, trigger = reason)
                 }
             }
             ACTION_MEDIA_PROJECTION_CONSENT -> {
@@ -268,7 +276,7 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
             ACTION_STOP_PHONE_AUDIO -> {
                 logBuffer.i(TAG, "Received ACTION_STOP_PHONE_AUDIO reason=$reason")
                 serviceScope.launch {
-                    phoneAudioFeature.stopLocal(trigger = reason)
+                    featureOrchestrator.setFeatureEnabled(PhoneAudioFeature.ID, false)
                 }
             }
         }
@@ -303,7 +311,7 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
                 if (oldSession != null) {
                     runCatching { oldSession.sendByeAndClose("service_stopped") }
                 }
-                runCatching { featureRegistry.stopAll() }
+                runCatching { featureOrchestrator.onSessionDisconnected() }
                     .onFailure { logBuffer.e(TAG, "Failed stopping features", it) }
                 if (logId != null) {
                     val avgRtt = oldSession?.rttStats?.value?.avgMs
@@ -531,24 +539,15 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
         }
 
         serviceScope.launch {
+            featureOrchestrator.initialize()
             syncLocksWithActiveFeatures()
             logSnapshot("SERVICE_STARTED($reason)")
         }
 
         serviceScope.launch {
-            featureRegistry.states.collect {
+            featureOrchestrator.localStates.collect { states ->
                 syncLocksWithActiveFeatures()
-            }
-        }
-
-        serviceScope.launch {
-            phoneAudioFeature.consentRequests.collect { trigger ->
-                val nm = getSystemService(NotificationManager::class.java)
-                val label = currentFgsLabel()
-                nm?.notify(
-                    NOTIFICATION_ID,
-                    buildNotification("Phone Audio requested ($trigger) • Tap 'Cast Audio' • FGS: $label")
-                )
+                syncNeedsUserActionNotifications(states)
             }
         }
 
@@ -680,8 +679,13 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
 
             // Re-attach features to the new session before closing the old session so active
             // audio streams and MediaProjection consent migrate seamlessly without stopping.
-            runCatching { featureRegistry.startAll(candidateSession) }
-                .onFailure { logBuffer.e(TAG, "Failed starting features on new session", it) }
+            runCatching {
+                if (oldSession != null) {
+                    featureOrchestrator.onSessionMigrated(candidateSession)
+                } else {
+                    featureOrchestrator.onSessionAuthenticated(candidateSession)
+                }
+            }.onFailure { logBuffer.e(TAG, "Failed orchestrating features on new session", it) }
             syncLocksWithActiveFeatures()
 
             if (oldSession != null) {
@@ -724,7 +728,7 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
             val logId = activeSessionLogId
             activeSessionLogId = null
 
-            runCatching { featureRegistry.stopAll() }
+            runCatching { featureOrchestrator.onSessionDisconnected() }
             syncLocksWithActiveFeatures()
             if (logId != null) {
                 runCatching {
@@ -942,8 +946,7 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
 
     private fun ensureNotificationChannel() {
         val nm = getSystemService(NotificationManager::class.java) ?: return
-        val existing = nm.getNotificationChannel(CHANNEL_ID)
-        if (existing == null) {
+        if (nm.getNotificationChannel(CHANNEL_ID) == null) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
                 "PhonePeriph Link Service",
@@ -953,6 +956,117 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
             }
             nm.createNotificationChannel(channel)
         }
+        if (nm.getNotificationChannel(ACTION_CHANNEL_ID) == null) {
+            val actionChannel = NotificationChannel(
+                ACTION_CHANNEL_ID,
+                "PhonePeriph Required Actions",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "High-priority prompts when a feature requires permission, consent, or foreground start."
+            }
+            nm.createNotificationChannel(actionChannel)
+        }
+    }
+
+    private fun syncNeedsUserActionNotifications(states: Map<String, FeatureState>) {
+        val nm = getSystemService(NotificationManager::class.java) ?: return
+        for (featureId in FeatureOrchestrator.MANAGED_FEATURES) {
+            val notifId = userActionNotificationId(featureId)
+            val state = states[featureId]
+            if (state is FeatureState.NeedsUserAction) {
+                val prev = postedActionReasons.put(featureId, state.reason)
+                if (prev != state.reason) {
+                    nm.notify(notifId, buildNeedsUserActionNotification(featureId, state))
+                    logBuffer.i(TAG, "Raised high-priority notification for $featureId NeedsUserAction(${state.reason})")
+                }
+            } else {
+                if (postedActionReasons.remove(featureId) != null) {
+                    nm.cancel(notifId)
+                }
+            }
+        }
+    }
+
+    private fun buildNeedsUserActionNotification(featureId: String, state: FeatureState.NeedsUserAction): Notification {
+        val featureLabel = when (featureId) {
+            MicFeature.ID -> "Microphone"
+            PcAudioFeature.ID -> "PC Audio"
+            PhoneAudioFeature.ID -> "Phone Audio"
+            else -> featureId
+        }
+        val (actionTitle, message, actionIntent) = when (state.reason) {
+            UserActionReason.PERMISSION -> Triple(
+                userActionButtonLabel(UserActionReason.PERMISSION),
+                "$featureLabel requires microphone permission to start.",
+                PendingIntent.getActivity(
+                    this,
+                    200 + userActionNotificationId(featureId),
+                    Intent(this, MainActivity::class.java).apply {
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        putExtra(EXTRA_USER_ACTION_FEATURE, featureId)
+                        putExtra(EXTRA_USER_ACTION_REASON, UserActionReason.PERMISSION.name)
+                    },
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                )
+            )
+            UserActionReason.MEDIA_PROJECTION_CONSENT -> Triple(
+                userActionButtonLabel(UserActionReason.MEDIA_PROJECTION_CONSENT),
+                "$featureLabel requires audio cast consent to stream.",
+                PendingIntent.getActivity(
+                    this,
+                    200 + userActionNotificationId(featureId),
+                    Intent(this, MainActivity::class.java).apply {
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        putExtra(EXTRA_USER_ACTION_FEATURE, featureId)
+                        putExtra(EXTRA_USER_ACTION_REASON, UserActionReason.MEDIA_PROJECTION_CONSENT.name)
+                    },
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                )
+            )
+            UserActionReason.START_FROM_FOREGROUND -> {
+                val targetIntent = if (featureId == MicFeature.ID) {
+                    Intent(this, MicTrampolineActivity::class.java).apply {
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION
+                        putExtra(EXTRA_START_REASON, "notification_action_fg")
+                        putExtra(EXTRA_USER_ACTION_FEATURE, featureId)
+                    }
+                } else {
+                    Intent(this, MainActivity::class.java).apply {
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        putExtra(EXTRA_USER_ACTION_FEATURE, featureId)
+                        putExtra(EXTRA_USER_ACTION_REASON, UserActionReason.START_FROM_FOREGROUND.name)
+                    }
+                }
+                Triple(
+                    userActionButtonLabel(UserActionReason.START_FROM_FOREGROUND),
+                    "$featureLabel must be started from foreground on Android 16.",
+                    PendingIntent.getActivity(
+                        this,
+                        200 + userActionNotificationId(featureId),
+                        targetIntent,
+                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                    )
+                )
+            }
+        }
+
+        return NotificationCompat.Builder(this, ACTION_CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("PhonePeriph: Action needed ($featureLabel)")
+            .setContentText(message)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setAutoCancel(true)
+            .setContentIntent(actionIntent)
+            .addAction(0, actionTitle, actionIntent)
+            .build()
+    }
+
+    private fun userActionNotificationId(featureId: String): Int = when (featureId) {
+        MicFeature.ID -> ACTION_NOTIF_BASE_ID + 1
+        PcAudioFeature.ID -> ACTION_NOTIF_BASE_ID + 2
+        PhoneAudioFeature.ID -> ACTION_NOTIF_BASE_ID + 3
+        else -> ACTION_NOTIF_BASE_ID + 9
     }
 
     private fun buildNotification(contentText: String): Notification {
@@ -1063,7 +1177,9 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
     companion object {
         private const val TAG = "LinkService"
         private const val CHANNEL_ID = "phoneperiph_link"
+        private const val ACTION_CHANNEL_ID = "phoneperiph_user_action"
         private const val NOTIFICATION_ID = 1001
+        private const val ACTION_NOTIF_BASE_ID = 2000
         private const val HEARTBEAT_INTERVAL_MS = 15_000L
         private const val WIFI_LOCK_TAG = "PhonePeriph:WifiLowLatencyLock"
         private const val WAKE_LOCK_TAG = "PhonePeriph:PartialWakeLock"
@@ -1073,12 +1189,21 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
         const val ACTION_STOP = "com.phoneperiph.action.STOP_LINK_SERVICE"
         const val ACTION_START_MIC = "com.phoneperiph.action.START_MIC"
         const val ACTION_STOP_MIC = "com.phoneperiph.action.STOP_MIC"
+        const val ACTION_RETRY_FEATURE = "com.phoneperiph.action.RETRY_FEATURE"
         const val ACTION_MEDIA_PROJECTION_CONSENT = "com.phoneperiph.action.MEDIA_PROJECTION_CONSENT"
         const val ACTION_STOP_PHONE_AUDIO = "com.phoneperiph.action.STOP_PHONE_AUDIO"
         const val EXTRA_START_REASON = "start_reason"
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
         const val EXTRA_REQUEST_MEDIA_PROJECTION = "request_media_projection"
+        const val EXTRA_USER_ACTION_FEATURE = "user_action_feature"
+        const val EXTRA_USER_ACTION_REASON = "user_action_reason"
+
+        fun userActionButtonLabel(reason: UserActionReason): String = when (reason) {
+            UserActionReason.PERMISSION -> "Grant Permission"
+            UserActionReason.MEDIA_PROJECTION_CONSENT -> "Grant Cast Consent"
+            UserActionReason.START_FROM_FOREGROUND -> "Start from Foreground"
+        }
 
         fun createStartIntent(context: Context, reason: String = "manual"): Intent {
             return Intent(context, LinkService::class.java).apply {
@@ -1124,6 +1249,14 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
         fun createStopPhoneAudioIntent(context: Context, reason: String = "manual"): Intent {
             return Intent(context, LinkService::class.java).apply {
                 action = ACTION_STOP_PHONE_AUDIO
+                putExtra(EXTRA_START_REASON, reason)
+            }
+        }
+
+        fun createRetryFeatureIntent(context: Context, featureId: String, reason: String = "retry"): Intent {
+            return Intent(context, LinkService::class.java).apply {
+                action = ACTION_RETRY_FEATURE
+                putExtra(EXTRA_USER_ACTION_FEATURE, featureId)
                 putExtra(EXTRA_START_REASON, reason)
             }
         }

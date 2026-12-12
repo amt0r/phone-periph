@@ -5,8 +5,6 @@ import com.phoneperiph.audio.AudioCaptureBackend
 import com.phoneperiph.data.LogBuffer
 import com.phoneperiph.protocol.AudioParams
 import com.phoneperiph.protocol.Channels
-import com.phoneperiph.protocol.ControlJson
-import com.phoneperiph.protocol.ControlMessage
 import com.phoneperiph.protocol.Frame
 import com.phoneperiph.service.MicForegroundController
 import com.phoneperiph.session.Session
@@ -27,18 +25,27 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.math.abs
 import kotlin.math.log10
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 enum class MicAudioSource(val androidSource: Int, val label: String) {
     MIC(MediaRecorder.AudioSource.MIC, "MIC"),
-    VOICE_COMMUNICATION(MediaRecorder.AudioSource.VOICE_COMMUNICATION, "VOICE_COMMUNICATION")
+    VOICE_COMMUNICATION(MediaRecorder.AudioSource.VOICE_COMMUNICATION, "VOICE_COMMUNICATION");
+
+    companion object {
+        fun fromWireName(name: String?): MicAudioSource = when (name?.uppercase()) {
+            "VOICE_COMMUNICATION" -> VOICE_COMMUNICATION
+            else -> MIC
+        }
+    }
 }
 
 /**
  * Phone-side microphone feature (channel 1: Phone -> PC virtual mic).
  * Captures 48000 Hz mono PCM16 in exact 20 ms (960 sample / 1920 byte) frames via [AudioCaptureBackend]
- * on either remote `StartFeature` from PC or local UI / notification trigger.
+ * when orchestrated (`desired = enabled && connected`).
  */
 @Singleton
 class MicFeature @Inject constructor(
@@ -58,8 +65,8 @@ class MicFeature @Inject constructor(
     private val _audioSource = MutableStateFlow(MicAudioSource.MIC)
     val audioSource: StateFlow<MicAudioSource> = _audioSource.asStateFlow()
 
+    @Volatile private var gainMultiplier: Double = 1.0
     @Volatile private var activeSession: Session? = null
-    private var controlJob: Job? = null
     private var captureJob: Job? = null
     private var statsJob: Job? = null
 
@@ -73,90 +80,71 @@ class MicFeature @Inject constructor(
         logBuffer.i(TAG, "Mic audio source set to ${source.label}")
     }
 
-    override suspend fun start(session: Session) {
+    suspend fun updateSettings(source: MicAudioSource, gain: Double) {
+        val clampedGain = gain.coerceIn(0.0, 4.0)
+        val sourceChanged: Boolean
+        val sessionToRestart: Session?
         mutex.withLock {
-            controlJob?.cancel()
-            activeSession = session
-            controlJob = scope.launch {
-                listenControlLoop(session)
+            gainMultiplier = clampedGain
+            sourceChanged = _audioSource.value != source
+            if (sourceChanged) {
+                _audioSource.value = source
+                logBuffer.i(TAG, "Mic audio source updated to ${source.label} (gain=$clampedGain)")
             }
-            logBuffer.i(TAG, "MicFeature attached to session=${session.sessionId} (ready for StartFeature or local start)")
+            sessionToRestart = if (sourceChanged && captureJob?.isActive == true) activeSession else null
+        }
+
+        if (sessionToRestart != null) {
+            stopCaptureOnlyLocked()
+            startStreamingInternal(
+                params = AudioParams(DEFAULT_SAMPLE_RATE, DEFAULT_CHANNELS, AudioParams.CODEC_PCM16),
+                session = sessionToRestart,
+                trigger = "source_changed:${source.label}"
+            )
+        }
+    }
+
+    override suspend fun start(session: Session) {
+        startStreamingInternal(
+            params = AudioParams(DEFAULT_SAMPLE_RATE, DEFAULT_CHANNELS, AudioParams.CODEC_PCM16),
+            session = session,
+            trigger = "orchestrator"
+        )
+    }
+
+    override suspend fun migrateSession(session: Session) {
+        val needsStart = mutex.withLock {
+            activeSession = session
+            captureJob?.isActive != true
+        }
+        if (needsStart) {
+            start(session)
+        } else {
+            logBuffer.i(TAG, "MicFeature migrated seamlessly to session=${session.sessionId}")
         }
     }
 
     override suspend fun stop() {
-        stopStreamingInternal(reason = "session_stopped", notifyPeer = false)
+        stopStreamingInternal(reason = "orchestrator_stop")
+    }
+
+    private suspend fun startStreamingInternal(params: AudioParams, session: Session, trigger: String) {
         mutex.withLock {
-            controlJob?.cancel()
-            controlJob = null
-            activeSession = null
-        }
-    }
-
-    suspend fun startLocal(trigger: String = "local_button") {
-        val params = AudioParams(sampleRate = DEFAULT_SAMPLE_RATE, channels = DEFAULT_CHANNELS, codec = AudioParams.CODEC_PCM16)
-        startStreamingInternal(params, trigger)
-    }
-
-    suspend fun stopLocal(trigger: String = "local_button") {
-        stopStreamingInternal(reason = trigger, notifyPeer = true)
-    }
-
-    private suspend fun listenControlLoop(session: Session) {
-        try {
-            session.incomingFrames(Channels.CONTROL).collect { frame ->
-                if (frame.kind != 0) return@collect
-                val msg = runCatching { ControlJson.decode(frame.payload) }.getOrNull() ?: return@collect
-                when (msg) {
-                    is ControlMessage.StartFeature -> {
-                        if (msg.feature == ID) {
-                            val params = runCatching {
-                                if (msg.params.isEmpty()) {
-                                    AudioParams(DEFAULT_SAMPLE_RATE, DEFAULT_CHANNELS, AudioParams.CODEC_PCM16)
-                                } else {
-                                    AudioParams.fromJsonObject(msg.params)
-                                }
-                            }.getOrElse { err ->
-                                logBuffer.w(TAG, "Invalid StartFeature(mic) params: ${err.message}; using 48kHz mono")
-                                AudioParams(DEFAULT_SAMPLE_RATE, DEFAULT_CHANNELS, AudioParams.CODEC_PCM16)
-                            }
-                            startStreamingInternal(params, trigger = "remote_StartFeature")
-                        }
-                    }
-                    is ControlMessage.StopFeature -> {
-                        if (msg.feature == ID) {
-                            stopStreamingInternal(reason = "remote_StopFeature", notifyPeer = true)
-                        }
-                    }
-                    else -> Unit
-                }
-            }
-        } catch (_: CancellationException) {
-            // normal
-        } catch (t: Throwable) {
-            logBuffer.e(TAG, "MicFeature control loop error", t)
-        }
-    }
-
-    private suspend fun startStreamingInternal(params: AudioParams, trigger: String) {
-        mutex.withLock {
+            activeSession = session
             if (captureJob?.isActive == true) {
-                logBuffer.i(TAG, "Mic already streaming (trigger=$trigger)")
                 return
             }
 
             val backend = captureBackends["standard"] ?: captureBackends.values.firstOrNull()
             if (backend == null) {
                 transition(FeatureState.Error("No AudioCaptureBackend registered"))
-                sendFeatureState("error", "No AudioCaptureBackend")
                 return
             }
 
             if (!backend.isAvailable()) {
                 val msg = "RECORD_AUDIO permission not granted"
                 logBuffer.w(TAG, "Cannot start mic ($trigger): $msg")
-                transition(FeatureState.NeedsUserAction(msg))
-                sendFeatureState("error", msg)
+                transition(FeatureState.NeedsUserAction(UserActionReason.PERMISSION, msg))
                 return
             }
 
@@ -166,8 +154,13 @@ class MicFeature @Inject constructor(
                 val err = promoteResult.exceptionOrNull()
                 val detail = "${err?.javaClass?.simpleName}: ${err?.message}"
                 logBuffer.e(TAG, "FGS microphone promotion failed ($trigger): $detail", err)
-                transition(FeatureState.NeedsUserAction(detail))
-                sendFeatureState("error", detail)
+                val isForegroundRestriction = err is SecurityException ||
+                    err?.javaClass?.simpleName == "ForegroundServiceStartNotAllowedException"
+                if (isForegroundRestriction) {
+                    transition(FeatureState.NeedsUserAction(UserActionReason.START_FROM_FOREGROUND, detail))
+                } else {
+                    transition(FeatureState.Error(detail))
+                }
                 return
             }
 
@@ -177,15 +170,20 @@ class MicFeature @Inject constructor(
             lastRmsDbfs = -96.0
 
             transition(FeatureState.Active)
-            sendFeatureState("running", "${params.sampleRate}Hz ${params.channels}ch ${source.label}")
 
             captureJob = scope.launch(Dispatchers.IO) {
                 try {
                     backend.startCapture(params.sampleRate, params.channels, source.androidSource)
-                        .collect { pcmFrame ->
+                        .collect { rawFrame ->
+                            val currentGain = gainMultiplier
+                            val pcmFrame = if (abs(currentGain - 1.0) > 1e-4) {
+                                applyGain(rawFrame, currentGain)
+                            } else {
+                                rawFrame
+                            }
                             lastRmsDbfs = computeRmsDbfs(pcmFrame)
-                            val session = activeSession
-                            if (session != null) {
+                            val currentSession = activeSession
+                            if (currentSession != null) {
                                 val frame = Frame(
                                     channel = Channels.MIC,
                                     kind = 0,
@@ -193,7 +191,7 @@ class MicFeature @Inject constructor(
                                     timestampUs = System.nanoTime() / 1_000L,
                                     payload = pcmFrame
                                 )
-                                session.sendFrame(frame)
+                                currentSession.sendFrame(frame)
                                 framesSentThisSec.incrementAndGet()
                                 totalFramesSent.incrementAndGet()
                             }
@@ -203,7 +201,6 @@ class MicFeature @Inject constructor(
                 } catch (t: Throwable) {
                     logBuffer.e(TAG, "Mic capture error", t)
                     transition(FeatureState.Error(t.message ?: "capture_error"))
-                    sendFeatureState("error", t.message ?: "capture_error")
                 } finally {
                     runCatching { backend.stopCapture() }
                 }
@@ -221,9 +218,10 @@ class MicFeature @Inject constructor(
                         TAG,
                         String.format(
                             Locale.US,
-                            "Mic(%s/%s): fps=%d total=%d rms=%.1fdBFS",
+                            "Mic(%s/%s gain=%.2f): fps=%d total=%d rms=%.1fdBFS",
                             source.label,
                             sessionState,
+                            gainMultiplier,
                             fps,
                             total,
                             dbfs
@@ -234,40 +232,36 @@ class MicFeature @Inject constructor(
         }
     }
 
-    private suspend fun stopStreamingInternal(reason: String, notifyPeer: Boolean) {
+    private suspend fun stopCaptureOnlyLocked() {
+        mutex.withLock {
+            statsJob?.cancel()
+            statsJob = null
+            captureJob?.cancel()
+            captureJob = null
+            captureBackends.values.forEach { runCatching { it.stopCapture() } }
+        }
+    }
+
+    private suspend fun stopStreamingInternal(reason: String) {
         mutex.withLock {
             val wasActive = captureJob != null || _state.value != FeatureState.Off
             statsJob?.cancel()
             statsJob = null
             captureJob?.cancel()
             captureJob = null
+            activeSession = null
             captureBackends.values.forEach { runCatching { it.stopCapture() } }
             micForegroundController.demoteFromMicrophone(reason)
             if (wasActive) {
                 logBuffer.i(TAG, "Mic streaming stopped (reason=$reason)")
                 transition(FeatureState.Off)
-                if (notifyPeer) {
-                    sendFeatureState("stopped", reason)
-                }
             }
         }
     }
 
-    private suspend fun sendFeatureState(state: String, detail: String?) {
-        val session = activeSession ?: return
-        val payload = ControlJson.encode(ControlMessage.FeatureState(ID, state, detail))
-        val frame = Frame(
-            channel = Channels.CONTROL,
-            kind = 0,
-            flags = 0,
-            timestampUs = System.nanoTime() / 1_000L,
-            payload = payload
-        )
-        runCatching { session.sendFrame(frame) }
-    }
-
     private fun transition(next: FeatureState) {
         val prev = _state.value
+        if (prev == next) return
         _state.value = next
         logBuffer.i(TAG, "Feature '$id' state: $prev -> $next")
     }
@@ -278,6 +272,21 @@ class MicFeature @Inject constructor(
         const val DEFAULT_CHANNELS = 1
         private const val TAG = "MicFeature"
 
+        fun applyGain(pcm16Le: ByteArray, gain: Double): ByteArray {
+            val out = ByteArray(pcm16Le.size)
+            var i = 0
+            while (i + 1 < pcm16Le.size) {
+                val lo = pcm16Le[i].toInt() and 0xFF
+                val hi = pcm16Le[i + 1].toInt()
+                val sample = ((hi shl 8) or lo).toShort().toInt()
+                val scaled = (sample * gain).roundToInt().coerceIn(-32768, 32767)
+                out[i] = (scaled and 0xFF).toByte()
+                out[i + 1] = ((scaled shr 8) and 0xFF).toByte()
+                i += 2
+            }
+            return out
+        }
+
         fun computeRmsDbfs(pcm16Le: ByteArray): Double {
             val samples = pcm16Le.size / 2
             if (samples == 0) return -96.0
@@ -286,7 +295,7 @@ class MicFeature @Inject constructor(
             while (i + 1 < pcm16Le.size) {
                 val lo = pcm16Le[i].toInt() and 0xFF
                 val hi = pcm16Le[i + 1].toInt()
-                val sample = (hi shl 8) or lo
+                val sample = ((hi shl 8) or lo).toShort().toInt()
                 val norm = sample / 32768.0
                 sumSq += norm * norm
                 i += 2

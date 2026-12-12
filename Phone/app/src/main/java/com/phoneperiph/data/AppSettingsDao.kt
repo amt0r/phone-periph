@@ -14,6 +14,12 @@ interface AppSettingsDao {
     @Query("SELECT * FROM app_settings WHERE id = 1 LIMIT 1")
     suspend fun get(): AppSettingsEntity?
 
+    @Query("SELECT * FROM app_settings WHERE id = :id LIMIT 1")
+    fun observeById(id: Int): Flow<AppSettingsEntity?>
+
+    @Query("SELECT * FROM app_settings WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Int): AppSettingsEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(settings: AppSettingsEntity)
 }

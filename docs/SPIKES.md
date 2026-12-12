@@ -183,3 +183,15 @@ Validation log for real-device and OS-level assumptions on **OnePlus 11 (Android
 - **Routing & Hardware Notes (Real Devices):**
   - Windows automatic metric assigns `Ethernet 2` (`Remote NDIS based Internet Sharing Device`) a lower metric than `Wi-Fi` (`40`), causing Windows to route internet traffic through the phone unless raised (`Set-NetIPInterface -InterfaceAlias "Ethernet 2" -AddressFamily IPv4 -InterfaceMetric 500` and `-AddressFamily IPv6 -InterfaceMetric 500`).
   - One laptop USB port caused OxygenOS 16 to drop RNDIS after `127 ms` and revert to Charging; switching to another USB port made RNDIS stable across plug/unplug cycles.
+
+---
+
+## Stage 8 — Shared Settings & Feature Orchestration (Host Baseline & Manual Checklist)
+
+- **Build & Unit Test Baseline:**
+  - Android: `:protocol:test`, `:app:testDebugUnitTest`, and `:app:assembleDebug` (`SettingsSyncTest` table-driven sync/merge/unknown-field tests + `FeatureOrchestratorTest`) — `BUILD SUCCESSFUL`.
+  - Windows: `dotnet test windows\PcAgent.sln` (`0 Warning(s)`, `0 Error(s)`, `PhonePeriph.Protocol.Tests` `26/26` passed including `SettingsSyncTests`, `PhonePeriph.Agent.Tests` `30/30` passed including `FeatureOrchestratorTests`) and `dotnet build windows\PhonePeriph.sln` (`0 Warning(s)`, `0 Error(s)`).
+- **Pending Real-Device Validation (OnePlus 11 / Android 16 <-> Windows 11):**
+  - Measure feature toggle propagation time between PC (tray menu / `LogForm`) and Phone (`MainActivity` switches) — target `< 1 s`.
+  - Verify `mouse.sensitivity` / `mouse.deadzone` numeric sync and preservation of unknown keys in `config.json` and Room.
+  - Verify offline settings edit merge on reconnect and automatic restart of enabled features (`mic`, `pcAudio`, and `phoneAudio` when permitted/consented; `NeedsUserAction` notification + UI button when Android requires consent/foreground start).

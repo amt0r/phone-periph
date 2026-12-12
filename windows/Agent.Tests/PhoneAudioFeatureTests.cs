@@ -60,30 +60,24 @@ public sealed class PhoneAudioFeatureTests : IDisposable
         var phoneAudio = new PhoneAudioFeature(renderSink, pcAudio, NullLogger<PhoneAudioFeature>.Instance);
         var session = new FakeSession();
 
-        await pcAudio.StartAsync(session);
-        await phoneAudio.StartAsync(session);
-
-        Assert.Equal("wasapi-loopback", pcAudio.ActiveLoopbackSourceId);
-
         // Start PC audio streaming with default loopback first.
-        await pcAudio.RequestStartPcAudioAsync();
+        await pcAudio.StartAsync(session);
+        Assert.Equal("wasapi-loopback", pcAudio.ActiveLoopbackSourceId);
         Assert.True(defaultLoopback.IsCapturing);
         Assert.False(processLoopback.IsCapturing);
 
-        // Requesting PhoneAudio switches PcAudio loopback to ProcessExcludingLoopback.
-        await phoneAudio.RequestStartPhoneAudioAsync();
+        // Starting PhoneAudio switches PcAudio loopback to ProcessExcludingLoopback.
+        await phoneAudio.StartAsync(session);
         Assert.Equal(ProcessExcludingLoopback.SourceId, pcAudio.ActiveLoopbackSourceId);
         Assert.False(defaultLoopback.IsCapturing);
         Assert.True(processLoopback.IsCapturing);
 
         // Stopping PhoneAudio switches PcAudio loopback back to default.
-        await phoneAudio.RequestStopPhoneAudioAsync();
+        await phoneAudio.StopAsync();
         Assert.Equal("wasapi-loopback", pcAudio.ActiveLoopbackSourceId);
         Assert.True(defaultLoopback.IsCapturing);
         Assert.False(processLoopback.IsCapturing);
 
-        await pcAudio.RequestStopPcAudioAsync();
-        await phoneAudio.StopAsync();
         await pcAudio.StopAsync();
     }
 

@@ -20,15 +20,20 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -36,15 +41,23 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.phoneperiph.feature.FeatureOrchestrator
 import com.phoneperiph.feature.FeatureState
+import com.phoneperiph.feature.MicFeature
+import com.phoneperiph.feature.PcAudioFeature
 import com.phoneperiph.feature.PhoneAudioFeature
+import com.phoneperiph.feature.UserActionReason
+import com.phoneperiph.feature.formatFeatureStateShort
 import com.phoneperiph.service.LinkService
 import com.phoneperiph.session.RttStats
 import com.phoneperiph.session.SessionState
@@ -53,20 +66,29 @@ import com.phoneperiph.ui.MainViewModel
 import com.phoneperiph.ui.theme.PhonePeriphTheme
 import dagger.hilt.android.AndroidEntryPoint
 import java.util.Locale
+import kotlin.math.abs
+
+private data class PendingUserActionIntent(
+    val featureId: String,
+    val reason: UserActionReason
+)
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
     private var pendingMediaProjectionPrompt by mutableStateOf(false)
+    private var pendingUserAction by mutableStateOf<PendingUserActionIntent?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        handleProjectionPromptIntent(intent)
+        handleIncomingIntent(intent)
         enableEdgeToEdge()
         setContent {
             PhonePeriphTheme {
                 MainScreen(
                     pendingProjectionPrompt = pendingMediaProjectionPrompt,
-                    onConsumeProjectionPrompt = { pendingMediaProjectionPrompt = false }
+                    onConsumeProjectionPrompt = { pendingMediaProjectionPrompt = false },
+                    pendingUserAction = pendingUserAction,
+                    onConsumeUserAction = { pendingUserAction = null }
                 )
             }
         }
@@ -75,13 +97,24 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleProjectionPromptIntent(intent)
+        handleIncomingIntent(intent)
     }
 
-    private fun handleProjectionPromptIntent(intent: Intent?) {
-        if (intent?.getBooleanExtra(LinkService.EXTRA_REQUEST_MEDIA_PROJECTION, false) == true) {
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        if (intent.getBooleanExtra(LinkService.EXTRA_REQUEST_MEDIA_PROJECTION, false)) {
             pendingMediaProjectionPrompt = true
             intent.removeExtra(LinkService.EXTRA_REQUEST_MEDIA_PROJECTION)
+        }
+        val actionFeature = intent.getStringExtra(LinkService.EXTRA_USER_ACTION_FEATURE)
+        val actionReasonRaw = intent.getStringExtra(LinkService.EXTRA_USER_ACTION_REASON)
+        if (!actionFeature.isNullOrBlank() && !actionReasonRaw.isNullOrBlank()) {
+            val parsedReason = runCatching { UserActionReason.valueOf(actionReasonRaw) }.getOrNull()
+            if (parsedReason != null) {
+                pendingUserAction = PendingUserActionIntent(actionFeature, parsedReason)
+            }
+            intent.removeExtra(LinkService.EXTRA_USER_ACTION_FEATURE)
+            intent.removeExtra(LinkService.EXTRA_USER_ACTION_REASON)
         }
     }
 }
@@ -90,6 +123,8 @@ class MainActivity : ComponentActivity() {
 private fun MainScreen(
     pendingProjectionPrompt: Boolean,
     onConsumeProjectionPrompt: () -> Unit,
+    pendingUserAction: PendingUserActionIntent?,
+    onConsumeUserAction: () -> Unit,
     viewModel: MainViewModel = viewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -110,18 +145,20 @@ private fun MainScreen(
         viewModel.onMediaProjectionConsentResult(result.resultCode, result.data)
     }
 
+    val launchPermissionsPrompt: () -> Unit = {
+        val perms = buildList {
+            add(Manifest.permission.RECORD_AUDIO)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }.toTypedArray()
+        permissionLauncher.launch(perms)
+    }
+
     val launchMediaProjectionConsent: (String) -> Unit = { trigger ->
         if (!state.permissionSummary.recordAudioGranted) {
             viewModel.logMediaProjectionBlockedNoMicPermission(trigger)
-            if (trigger == "activity_button" || trigger == "notification_action") {
-                val perms = buildList {
-                    add(Manifest.permission.RECORD_AUDIO)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        add(Manifest.permission.POST_NOTIFICATIONS)
-                    }
-                }.toTypedArray()
-                permissionLauncher.launch(perms)
-            }
+            launchPermissionsPrompt()
         } else if (!mediaProjectionPromptInFlight) {
             mediaProjectionPromptInFlight = true
             viewModel.onMediaProjectionConsentRequested(trigger)
@@ -139,9 +176,11 @@ private fun MainScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
-        viewModel.phoneAudioConsentRequests.collect { trigger ->
-            launchMediaProjectionConsent(trigger)
+    val handleUserAction: (String, UserActionReason) -> Unit = { featureId, reason ->
+        when (reason) {
+            UserActionReason.PERMISSION -> launchPermissionsPrompt()
+            UserActionReason.MEDIA_PROJECTION_CONSENT -> launchMediaProjectionConsent("ui_action_button")
+            UserActionReason.START_FROM_FOREGROUND -> viewModel.retryFeatureFromForeground(featureId)
         }
     }
 
@@ -150,6 +189,12 @@ private fun MainScreen(
             onConsumeProjectionPrompt()
             launchMediaProjectionConsent("notification_action")
         }
+    }
+
+    LaunchedEffect(pendingUserAction) {
+        val action = pendingUserAction ?: return@LaunchedEffect
+        onConsumeUserAction()
+        handleUserAction(action.featureId, action.reason)
     }
 
     Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
@@ -161,24 +206,15 @@ private fun MainScreen(
                 .padding(12.dp),
             onHostChange = viewModel::onHostChange,
             onSecretChange = viewModel::onSecretChange,
-            onGrantPermissions = {
-                val perms = buildList {
-                    add(Manifest.permission.RECORD_AUDIO)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        add(Manifest.permission.POST_NOTIFICATIONS)
-                    }
-                }.toTypedArray()
-                permissionLauncher.launch(perms)
-            },
+            onGrantPermissions = launchPermissionsPrompt,
             onStartService = viewModel::startService,
             onStopService = viewModel::stopService,
-            onStartMic = viewModel::startMic,
-            onStopMic = viewModel::stopMic,
+            onSetFeatureEnabled = viewModel::setFeatureEnabled,
             onToggleMicSource = viewModel::toggleMicAudioSource,
-            onStartPcAudio = viewModel::startPcAudio,
-            onStopPcAudio = viewModel::stopPcAudio,
-            onStartPhoneAudio = { launchMediaProjectionConsent("activity_button") },
-            onStopPhoneAudio = viewModel::stopPhoneAudio,
+            onMicGainChange = viewModel::setMicGain,
+            onMouseSensitivityChange = viewModel::setMouseSensitivity,
+            onMouseDeadzoneChange = viewModel::setMouseDeadzone,
+            onResolveUserAction = handleUserAction,
             onRefreshInterfaces = viewModel::refreshNetworkInterfaces,
             onOpenBatterySettings = {
                 val appInfoIntent = Intent(
@@ -212,20 +248,21 @@ private fun MainContent(
     onGrantPermissions: () -> Unit,
     onStartService: () -> Unit,
     onStopService: () -> Unit,
-    onStartMic: () -> Unit,
-    onStopMic: () -> Unit,
+    onSetFeatureEnabled: (String, Boolean) -> Unit,
     onToggleMicSource: () -> Unit,
-    onStartPcAudio: () -> Unit,
-    onStopPcAudio: () -> Unit,
-    onStartPhoneAudio: () -> Unit,
-    onStopPhoneAudio: () -> Unit,
+    onMicGainChange: (Double) -> Unit,
+    onMouseSensitivityChange: (Double) -> Unit,
+    onMouseDeadzoneChange: (Double) -> Unit,
+    onResolveUserAction: (String, UserActionReason) -> Unit,
     onRefreshInterfaces: () -> Unit,
     onOpenBatterySettings: () -> Unit
 ) {
     val featuresSummary = if (state.featureStates.isEmpty()) {
         "none"
     } else {
-        state.featureStates.entries.joinToString(", ") { (k, v) -> "$k=${formatFeatureState(v)}" }
+        state.featureStates.entries.sortedBy { it.key }.joinToString(", ") { (k, v) ->
+            "$k=${formatFeatureStateShort(v)}"
+        }
     }
 
     val sessionSummary = formatSessionState(state.serviceStatus.sessionState, state.serviceStatus.peerEndpoint)
@@ -239,6 +276,8 @@ private fun MainContent(
         }
     }
 
+    val settings = state.settings
+    val shortUpdatedBy = settings.updatedBy.ifBlank { "none" }.take(12)
     val statusText = buildString {
         append(if (state.serviceStatus.running) "Service: RUNNING" else "Service: STOPPED")
         state.serviceStatus.listeningPort?.let { append(" (:$it)") }
@@ -252,8 +291,7 @@ private fun MainContent(
         append("\n")
         append("IPs: $ifaceSummary")
         append("\n")
-        append("WifiLock: ${state.serviceStatus.wifiLockHeld} | WakeLock: ${state.serviceStatus.wakeLockHeld}")
-        append(" | Features: $featuresSummary")
+        append("Settings v${settings.version} (by $shortUpdatedBy) | Features: $featuresSummary")
         append("\n")
         append("Mic=${state.permissionSummary.recordAudioGranted}")
         append(" | Notif=${state.permissionSummary.postNotificationsGranted}")
@@ -262,135 +300,167 @@ private fun MainContent(
 
     Column(
         modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Text(
-            text = statusText,
-            style = MaterialTheme.typography.bodySmall.copy(
-                fontFamily = FontFamily.Monospace,
-                fontSize = 11.sp,
-                lineHeight = 15.sp
-            ),
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surfaceVariant)
-                .padding(8.dp)
-        )
-
-        OutlinedTextField(
-            value = state.host,
-            onValueChange = onHostChange,
-            label = { Text("Host") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        OutlinedTextField(
-            value = state.secret,
-            onValueChange = onSecretChange,
-            label = { Text("Secret") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                .weight(0.58f)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            OutlinedButton(
-                onClick = onGrantPermissions,
-                modifier = Modifier.weight(1f)
-            ) {
-                Text("Grant permissions")
-            }
-            OutlinedButton(
-                onClick = onOpenBatterySettings,
-                modifier = Modifier.weight(1f)
-            ) {
-                Text("Open battery settings")
-            }
-        }
+            Text(
+                text = statusText,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .padding(6.dp)
+            )
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Button(
-                onClick = onStartService,
-                modifier = Modifier.weight(1f)
-            ) {
-                Text("Start service")
+            // NeedsUserAction banners with the exact same action button as high-priority notifications
+            for (featureId in FeatureOrchestrator.MANAGED_FEATURES) {
+                val actionState = state.featureStates[featureId] as? FeatureState.NeedsUserAction ?: continue
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.errorContainer)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "$featureId: ${actionState.reason.name}",
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(onClick = { onResolveUserAction(featureId, actionState.reason) }) {
+                        Text(LinkService.userActionButtonLabel(actionState.reason), fontSize = 12.sp)
+                    }
+                }
             }
-            OutlinedButton(
-                onClick = onStopService,
-                modifier = Modifier.weight(1f)
-            ) {
-                Text("Stop service")
-            }
-            OutlinedButton(
-                onClick = onRefreshInterfaces
-            ) {
-                Text("Refresh IPs")
-            }
-        }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Button(
-                onClick = onStartMic,
-                modifier = Modifier.weight(1f)
-            ) {
-                Text("Start Mic")
-            }
-            OutlinedButton(
-                onClick = onStopMic,
-                modifier = Modifier.weight(1f)
-            ) {
-                Text("Stop Mic")
-            }
-            OutlinedButton(
-                onClick = onToggleMicSource
-            ) {
-                Text(if (state.micAudioSource.name == "MIC") "Src: MIC" else "Src: VOICE_COMM")
-            }
-        }
+            // Three audio feature toggles + local/remote state
+            FeatureToggleRow(
+                label = "Mic",
+                enabled = settings.micEnabled,
+                localState = state.featureStates[MicFeature.ID] ?: FeatureState.Off,
+                remoteState = state.remoteFeatureStates[MicFeature.ID] ?: FeatureState.Off,
+                onCheckedChange = { onSetFeatureEnabled(MicFeature.ID, it) },
+                trailing = {
+                    OutlinedButton(onClick = onToggleMicSource) {
+                        Text(if (settings.micSource == "MIC") "MIC" else "V_COMM", fontSize = 11.sp)
+                    }
+                    NumericSettingField(
+                        label = "Gain",
+                        value = settings.micGain,
+                        onValueCommit = onMicGainChange,
+                        modifier = Modifier.width(86.dp)
+                    )
+                }
+            )
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Button(
-                onClick = onStartPcAudio,
-                modifier = Modifier.weight(1f)
-            ) {
-                Text("Start PC Audio")
-            }
-            OutlinedButton(
-                onClick = onStopPcAudio,
-                modifier = Modifier.weight(1f)
-            ) {
-                Text("Stop PC Audio")
-            }
-        }
+            FeatureToggleRow(
+                label = "PC Audio",
+                enabled = settings.pcAudioEnabled,
+                localState = state.featureStates[PcAudioFeature.ID] ?: FeatureState.Off,
+                remoteState = state.remoteFeatureStates[PcAudioFeature.ID] ?: FeatureState.Off,
+                onCheckedChange = { onSetFeatureEnabled(PcAudioFeature.ID, it) }
+            )
 
-        val phoneAudioNeedsConsent = state.featureStates[PhoneAudioFeature.ID] is FeatureState.NeedsUserAction
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Button(
-                onClick = onStartPhoneAudio,
-                modifier = Modifier.weight(1f)
+            FeatureToggleRow(
+                label = "Phone Audio",
+                enabled = settings.phoneAudioEnabled,
+                localState = state.featureStates[PhoneAudioFeature.ID] ?: FeatureState.Off,
+                remoteState = state.remoteFeatureStates[PhoneAudioFeature.ID] ?: FeatureState.Off,
+                onCheckedChange = { onSetFeatureEnabled(PhoneAudioFeature.ID, it) }
+            )
+
+            // Mouse numeric fields
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(if (phoneAudioNeedsConsent) "Grant & Cast Phone Audio" else "Start Phone Audio")
+                NumericSettingField(
+                    label = "Mouse Sensitivity",
+                    value = settings.mouseSensitivity,
+                    onValueCommit = onMouseSensitivityChange,
+                    modifier = Modifier.weight(1f)
+                )
+                NumericSettingField(
+                    label = "Mouse Deadzone",
+                    value = settings.mouseDeadzone,
+                    onValueCommit = onMouseDeadzoneChange,
+                    modifier = Modifier.weight(1f)
+                )
             }
-            OutlinedButton(
-                onClick = onStopPhoneAudio,
-                modifier = Modifier.weight(1f)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text("Stop Phone Audio")
+                OutlinedTextField(
+                    value = state.host,
+                    onValueChange = onHostChange,
+                    label = { Text("Host") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = state.secret,
+                    onValueChange = onSecretChange,
+                    label = { Text("Secret") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onGrantPermissions,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Permissions", fontSize = 12.sp)
+                }
+                OutlinedButton(
+                    onClick = onOpenBatterySettings,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Battery", fontSize = 12.sp)
+                }
+                OutlinedButton(
+                    onClick = onRefreshInterfaces,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Refresh IPs", fontSize = 12.sp)
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = onStartService,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Start service")
+                }
+                OutlinedButton(
+                    onClick = onStopService,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Stop service")
+                }
             }
         }
 
@@ -412,7 +482,7 @@ private fun MainContent(
             state = listState,
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f)
+                .weight(0.42f)
                 .background(MaterialTheme.colorScheme.surfaceContainerLowest)
                 .padding(6.dp)
         ) {
@@ -429,12 +499,75 @@ private fun MainContent(
     }
 }
 
-private fun formatFeatureState(state: FeatureState): String = when (state) {
-    FeatureState.Off -> "Off"
-    FeatureState.Starting -> "Starting"
-    FeatureState.Active -> "Active"
-    is FeatureState.NeedsUserAction -> "NeedsUserAction(${state.reason})"
-    is FeatureState.Error -> "Error(${state.msg})"
+@Composable
+private fun FeatureToggleRow(
+    label: String,
+    enabled: Boolean,
+    localState: FeatureState,
+    remoteState: FeatureState,
+    onCheckedChange: (Boolean) -> Unit,
+    trailing: (@Composable () -> Unit)? = null
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Switch(
+            checked = enabled,
+            onCheckedChange = onCheckedChange
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = label, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+            Text(
+                text = "L:${formatFeatureStateShort(localState)} | R:${formatFeatureStateShort(remoteState)}",
+                fontFamily = FontFamily.Monospace,
+                fontSize = 10.sp,
+                lineHeight = 12.sp
+            )
+        }
+        trailing?.invoke()
+    }
+}
+
+@Composable
+private fun NumericSettingField(
+    label: String,
+    value: Double,
+    onValueCommit: (Double) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var text by remember { mutableStateOf(formatDoubleCompact(value)) }
+
+    LaunchedEffect(value) {
+        val currentParsed = text.toDoubleOrNull()
+        if (currentParsed == null || abs(currentParsed - value) > 1e-4) {
+            text = formatDoubleCompact(value)
+        }
+    }
+
+    OutlinedTextField(
+        value = text,
+        onValueChange = { next ->
+            text = next
+            val parsed = next.toDoubleOrNull()
+            if (parsed != null && !next.endsWith(".") && abs(parsed - value) > 1e-4) {
+                onValueCommit(parsed)
+            }
+        },
+        label = { Text(label, fontSize = 11.sp) },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+        modifier = modifier
+    )
+}
+
+private fun formatDoubleCompact(value: Double): String {
+    val formatted = String.format(Locale.US, "%.3f", value)
+    return formatted.trimEnd('0').trimEnd('.')
 }
 
 private fun formatSessionState(state: SessionState, peerEndpoint: String?): String = when (state) {
