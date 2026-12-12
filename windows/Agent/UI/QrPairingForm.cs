@@ -35,11 +35,12 @@ public sealed class QrPairingForm : Form
         _logger = logger;
 
         Text = "PhonePeriph — Pair Phone (QR + TLS Pinning)";
-        Size = new Size(480, 650);
-        MinimumSize = new Size(440, 600);
+        AutoScaleMode = AutoScaleMode.Dpi;
+        ClientSize = new Size(540, 680);
+        MinimumSize = new Size(460, 580);
         StartPosition = FormStartPosition.CenterScreen;
-        FormBorderStyle = FormBorderStyle.FixedDialog;
-        MaximizeBox = false;
+        FormBorderStyle = FormBorderStyle.Sizable;
+        MaximizeBox = true;
 
         var layout = new TableLayoutPanel
         {
@@ -48,6 +49,7 @@ public sealed class QrPairingForm : Form
             ColumnCount = 1,
             RowCount = 5
         };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -56,6 +58,7 @@ public sealed class QrPairingForm : Form
 
         _statusLabel = new Label
         {
+            Dock = DockStyle.Fill,
             AutoSize = true,
             Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
             Text = "Loading pairing info...",
@@ -66,6 +69,8 @@ public sealed class QrPairingForm : Form
         {
             Dock = DockStyle.Fill,
             SizeMode = PictureBoxSizeMode.Zoom,
+            MinimumSize = new Size(280, 280),
+            Padding = new Padding(8),
             BackColor = Color.White,
             BorderStyle = BorderStyle.FixedSingle,
             Margin = new Padding(0, 4, 0, 8)
@@ -73,6 +78,7 @@ public sealed class QrPairingForm : Form
 
         _infoLabel = new Label
         {
+            Dock = DockStyle.Fill,
             AutoSize = true,
             Font = new Font("Consolas", 8.5f),
             Margin = new Padding(0, 0, 0, 8)
@@ -88,10 +94,21 @@ public sealed class QrPairingForm : Form
 
         var buttons = new FlowLayoutPanel
         {
+            Dock = DockStyle.Fill,
             AutoSize = true,
             FlowDirection = FlowDirection.LeftToRight,
             WrapContents = true
         };
+
+        void UpdateLabelMaxWidths()
+        {
+            int maxWidth = Math.Max(200, layout.ClientSize.Width - layout.Padding.Horizontal - 8);
+            var max = new Size(maxWidth, 0);
+            _statusLabel.MaximumSize = max;
+            _infoLabel.MaximumSize = max;
+        }
+        layout.SizeChanged += (_, _) => UpdateLabelMaxWidths();
+        layout.Layout += (_, _) => UpdateLabelMaxWidths();
 
         _copyUriButton = new Button { Text = "Copy Pairing URI", AutoSize = true };
         _copyUriButton.Click += (_, _) =>
