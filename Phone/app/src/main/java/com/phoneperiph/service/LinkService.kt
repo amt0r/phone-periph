@@ -18,7 +18,9 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -98,6 +100,7 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
     @Inject lateinit var usbWakeListener: UsbWakeListener
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var heartbeatJob: Job? = null
     private var listenerJob: Job? = null
     private var reverseConnectorJob: Job? = null
@@ -105,9 +108,25 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
     private var mdnsCollectorJob: Job? = null
     private var serverSocket: ServerSocket? = null
     private var started = false
+    private var destroyed = false
     private var startedAtMs = 0L
     @Volatile private var microphoneFgsActive = false
     @Volatile private var mediaProjectionFgsActive = false
+
+    private val autoRecoverRunnable = Runnable {
+        if (LinkServiceRecoveryPolicy.shouldRecoverFromOnCreateFallback(
+                started = started,
+                destroyed = destroyed,
+                serviceDesired = isServiceDesired(this)
+            )
+        ) {
+            logBuffer.i(
+                TAG,
+                "onStartCommand not delivered after service creation; auto-recovering runtime (system_restart_onCreate)"
+            )
+            recoverRuntimeAfterSystemRestart("system_restart_onCreate")
+        }
+    }
 
     private val sessionMutex = Mutex()
     private var activeSession: ProtocolSession? = null
@@ -234,22 +253,45 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
 
     override fun onCreate() {
         super.onCreate()
+        destroyed = false
         ensureNotificationChannel()
         registerScreenReceiver()
         micForegroundController.attach(this)
         mediaProjectionForegroundController.attach(this)
-        logBuffer.i(TAG, "LinkService created (SDK=${Build.VERSION.SDK_INT})")
+        val desired = isServiceDesired(this)
+        logBuffer.i(TAG, "LinkService created (SDK=${Build.VERSION.SDK_INT}, desired=$desired)")
+        if (desired) {
+            mainHandler.postDelayed(autoRecoverRunnable, AUTO_RECOVER_DELAY_MS)
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        mainHandler.removeCallbacks(autoRecoverRunnable)
         val action = intent?.action
-        if (action == ACTION_STOP) {
-            logBuffer.i(TAG, "Received ACTION_STOP; stopping LinkService")
-            stopForegroundCompat()
-            stopSelf()
-            return START_NOT_STICKY
+        val desired = isServiceDesired(this)
+        when (LinkServiceRecoveryPolicy.classifyStartCommand(action, hasIntent = intent != null, serviceDesired = desired)) {
+            StartCommandAction.EXPLICIT_STOP -> {
+                logBuffer.i(TAG, "Received ACTION_STOP; stopping LinkService")
+                markExplicitStop(this)
+                stopForegroundCompat()
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            StartCommandAction.STOP_UNWANTED_RESTART -> {
+                logBuffer.i(TAG, "Ignoring START_STICKY restart (service was explicitly stopped)")
+                stopForegroundCompat()
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            StartCommandAction.RECOVER_SYSTEM_RESTART -> {
+                logBuffer.i(TAG, "Received null-intent START_STICKY restart; recovering LinkService runtime")
+                recoverRuntimeAfterSystemRestart("system_restart_sticky")
+                return START_STICKY
+            }
+            StartCommandAction.NORMAL_START -> Unit
         }
 
+        setServiceDesired(this, true)
         val reason = intent?.getStringExtra(EXTRA_START_REASON) ?: "manual"
         val startedForeground = enterForegroundBaseType(reason)
         if (!startedForeground) {
@@ -317,7 +359,32 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        logBuffer.i(TAG, "onTaskRemoved called (started=$started, desired=${isServiceDesired(this)})")
+        super.onTaskRemoved(rootIntent)
+    }
+
+    private fun recoverRuntimeAfterSystemRestart(reason: String) {
+        if (started || destroyed) return
+        val refreshedForeground = enterForegroundBaseType(reason)
+        if (!refreshedForeground) {
+            logBuffer.w(TAG, "startForeground blocked on $reason; continuing with OS-restored FGS state")
+            runCatching {
+                val nm = getSystemService(NotificationManager::class.java)
+                nm?.notify(
+                    NOTIFICATION_ID,
+                    buildNotification("Reconnecting ($reason) • FGS: ${currentFgsLabel()}")
+                )
+            }
+        }
+        started = true
+        startedAtMs = System.currentTimeMillis()
+        startRuntime(reason)
+    }
+
     override fun onDestroy() {
+        destroyed = true
+        mainHandler.removeCallbacks(autoRecoverRunnable)
         logBuffer.i(TAG, "LinkService destroying")
         micForegroundController.detach(this)
         mediaProjectionForegroundController.detach(this)
@@ -1536,6 +1603,9 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
         private const val WIFI_LOCK_TAG = "PhonePeriph:WifiLowLatencyLock"
         private const val WAKE_LOCK_TAG = "PhonePeriph:PartialWakeLock"
         private const val ACTION_TETHER_STATE_CHANGED = "android.net.conn.TETHER_STATE_CHANGED"
+        private const val PREFS_NAME = "phoneperiph_service_state"
+        private const val KEY_SERVICE_DESIRED = "service_desired"
+        private const val AUTO_RECOVER_DELAY_MS = 250L
 
         const val ACTION_START = "com.phoneperiph.action.START_LINK_SERVICE"
         const val ACTION_STOP = "com.phoneperiph.action.STOP_LINK_SERVICE"
@@ -1551,6 +1621,24 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
         const val EXTRA_REQUEST_MEDIA_PROJECTION = "request_media_projection"
         const val EXTRA_USER_ACTION_FEATURE = "user_action_feature"
         const val EXTRA_USER_ACTION_REASON = "user_action_reason"
+
+        fun isServiceDesired(context: Context): Boolean {
+            return context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_SERVICE_DESIRED, false)
+        }
+
+        fun setServiceDesired(context: Context, desired: Boolean) {
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_SERVICE_DESIRED, desired)
+                .commit()
+        }
+
+        fun markExplicitStop(context: Context) {
+            setServiceDesired(context, false)
+        }
 
         fun userActionButtonLabel(reason: UserActionReason): String = when (reason) {
             UserActionReason.PERMISSION -> "Grant Permission"

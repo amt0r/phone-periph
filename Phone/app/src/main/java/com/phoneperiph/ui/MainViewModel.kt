@@ -255,6 +255,7 @@ class MainViewModel @Inject constructor(
 
     fun stopService() {
         logBuffer.i(TAG, "User tapped Stop service")
+        LinkService.markExplicitStop(appContext)
         appContext.stopService(LinkService.createStopIntent(appContext))
     }
 

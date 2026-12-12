@@ -59,7 +59,8 @@
         <service
             android:name=".service.LinkService"
             android:exported="false"
-            android:foregroundServiceType="connectedDevice|microphone|mediaProjection" />
+            android:foregroundServiceType="connectedDevice|microphone|mediaProjection"
+            android:stopWithTask="false" />
 
         <receiver
             android:name=".service.BootReceiver"
