@@ -35,6 +35,17 @@ public sealed class EchoFeature : IFeature
         return Task.CompletedTask;
     }
 
+    public Task MigrateSessionAsync(ISession session, CancellationToken ct = default)
+    {
+        if (_state.Status != FeatureStatus.Active)
+        {
+            return StartAsync(session, ct);
+        }
+
+        _logger.LogInformation("EchoFeature migrated to session={SessionId}", session.SessionId);
+        return Task.CompletedTask;
+    }
+
     public Task StopAsync(CancellationToken ct = default)
     {
         if (_state.Status == FeatureStatus.Off)

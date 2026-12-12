@@ -162,3 +162,20 @@ Validation log for real-device and OS-level assumptions on **OnePlus 11 (Android
   - **Reconnect & Backoff:** Stopping `LinkService` sent `Bye(service_stopped)`; PC `ConnectionManager` stopped `EchoFeature` and retried with `1s -> 2s -> 4s -> 5s` backoff, then re-authenticated automatically when `LinkService` restarted. Room `SessionLog id=10` closed cleanly.
   - **Quirk Observed:** `System.Text.Json` escaped `+` in the Base64 `secret` inside `config.json` as `\u002B` (using the **Copy** button in `LogForm` copies the unescaped `+`).
   - **USB Tethering:** Phone reported `"failed to turn on usb tethering"` (recorded in S5).
+
+---
+
+## Stage 7 — Automatic Endpoint Discovery & Transport Switching (Measurements)
+
+- **Build & Unit Test Baseline:**
+  - Android: `:protocol:test`, `:app:assembleDebug`, and `:app:testDebugUnitTest` (including `NetworkTransportClassifierTest`) — `BUILD SUCCESSFUL`.
+  - Windows: `dotnet test windows\PcAgent.sln` — `0 Warning(s)`, `0 Error(s)`, `PhonePeriph.Protocol.Tests` `14/14` passed, `PhonePeriph.Agent.Tests` `27/27` passed (including `EndpointResolverTests` and `ConnectionManagerMigrationTests`).
+- **Verified OnePlus 11 (`CPH2447_16.0.5.1302(EX01)`, Android 16 / OxygenOS 16) Menu Path:**
+  - `Settings -> System & update -> Developer Options -> Default USB configuration -> USB tethering` (alongside `Charging only (not for data transfer)`, `File transfer / Android Auto`, `File transfer (PTP)`, `MIDI`).
+
+| Scenario | Metric | Target / Budget | Measured (Real Devices) | Notes |
+|---|---|---:|---|---|
+| 1. PC booted / Agent started while phone already running | Time to connect (`usb-tether` / `last-known` / `mdns`) | `<= 3–5 s` | *pending real-device measurement* | PC logs `Connected via <resolver> in <ms>ms`; Phone logs `Session ... carried by transport=...` |
+| 2. USB cable plugged during active Wi-Fi session | Migration time & audio gap | Migration `< 2 s`, seamless | *pending real-device measurement* | PC logs `Migrated session ... -> usb-tether(...) in <ms>ms` and any `audio gap detected: <ms>ms`; Phone logs `Seamless handover` |
+| 3. USB cable unplugged mid-session | Fallback time to Wi-Fi & audio gap | Fallback `<= 5 s` (4 s ping-idle / `NetworkChange`) | *pending real-device measurement* | PC logs `Reconnection/fallback completed in <ms>ms` and auto-resumes active audio features |
+| 4. Phone moved to another Wi-Fi network | Reconnection time & mDNS re-registration | Reconnect `<= 6 s` | *pending real-device measurement* | Phone `NetworkCallback` logs `WIFI` interface change + `NsdAdvertiser` re-registers `_phoneperiph._tcp`; PC `NetworkChange` re-resolves |

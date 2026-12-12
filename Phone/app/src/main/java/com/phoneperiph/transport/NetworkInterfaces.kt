@@ -9,6 +9,40 @@ data class LocalNetworkInterface(
     val isUsbTether: Boolean
 )
 
+data class SessionTransportInfo(
+    val transportType: String,
+    val interfaceName: String,
+    val localIp: String
+)
+
+fun classifySessionTransport(
+    localIp: String,
+    interfaces: List<LocalNetworkInterface>,
+    wifiInterfaceNames: Set<String> = emptySet()
+): SessionTransportInfo {
+    val matched = interfaces.firstOrNull { it.ipv4Address == localIp }
+    if (matched == null) {
+        return SessionTransportInfo(
+            transportType = "OTHER",
+            interfaceName = "unknown",
+            localIp = localIp
+        )
+    }
+    val lowerName = matched.name.lowercase()
+    val transportType = when {
+        matched.isUsbTether -> "USB tether"
+        wifiInterfaceNames.contains(matched.name) ||
+            lowerName.startsWith("wlan") ||
+            lowerName.startsWith("wifi") -> "WIFI"
+        else -> "OTHER"
+    }
+    return SessionTransportInfo(
+        transportType = transportType,
+        interfaceName = matched.name,
+        localIp = localIp
+    )
+}
+
 object NetworkInterfaceEnumerator {
     fun listUpIpv4Interfaces(): List<LocalNetworkInterface> {
         val result = mutableListOf<LocalNetworkInterface>()

@@ -33,6 +33,7 @@ public sealed class ProtocolSession : ISession, IAsyncDisposable
     private readonly TimeSpan _handshakeTimeout;
     private readonly TimeSpan _pingInterval;
     private readonly TimeSpan _rttLogInterval;
+    private readonly TimeSpan _readIdleTimeout;
 
     private readonly Channel<Frame> _highPriorityQueue = Channel.CreateBounded<Frame>(
         new BoundedChannelOptions(256) { FullMode = BoundedChannelFullMode.Wait });
@@ -48,6 +49,7 @@ public sealed class ProtocolSession : ISession, IAsyncDisposable
     private readonly CancellationTokenSource _sessionCts = new();
 
     private long _nextPingId;
+    private long _lastRxTicks = Stopwatch.GetTimestamp();
     private int _closed;
     private SessionState _state = SessionState.Idle;
     private RttStats _rttStats = new();
@@ -69,7 +71,8 @@ public sealed class ProtocolSession : ISession, IAsyncDisposable
         string? sessionId = null,
         TimeSpan? handshakeTimeout = null,
         TimeSpan? pingInterval = null,
-        TimeSpan? rttLogInterval = null)
+        TimeSpan? rttLogInterval = null,
+        TimeSpan? readIdleTimeout = null)
     {
         _transport = transport ?? throw new ArgumentNullException(nameof(transport));
         _role = role;
@@ -82,6 +85,7 @@ public sealed class ProtocolSession : ISession, IAsyncDisposable
         _handshakeTimeout = handshakeTimeout ?? TimeSpan.FromSeconds(10);
         _pingInterval = pingInterval ?? TimeSpan.FromSeconds(1);
         _rttLogInterval = rttLogInterval ?? TimeSpan.FromSeconds(5);
+        _readIdleTimeout = readIdleTimeout ?? TimeSpan.FromSeconds(4);
     }
 
     public string SessionId { get; }
@@ -116,6 +120,7 @@ public sealed class ProtocolSession : ISession, IAsyncDisposable
     public async Task<bool> StartAndAuthenticateAsync(CancellationToken ct = default)
     {
         if (Volatile.Read(ref _closed) != 0) return false;
+        Interlocked.Exchange(ref _lastRxTicks, Stopwatch.GetTimestamp());
         State = SessionState.Handshaking;
         _logger.LogInformation("Session {SessionId} starting handshake as {Role}", SessionId, _role);
 
@@ -363,6 +368,8 @@ public sealed class ProtocolSession : ISession, IAsyncDisposable
                     return;
                 }
 
+                Interlocked.Exchange(ref _lastRxTicks, Stopwatch.GetTimestamp());
+
                 var frames = _decoder.Feed(buffer, 0, read);
                 foreach (var frame in frames)
                 {
@@ -502,6 +509,16 @@ public sealed class ProtocolSession : ISession, IAsyncDisposable
             {
                 await Task.Delay(_pingInterval, ct).ConfigureAwait(false);
                 if (State.Status != SessionStatus.Authenticated) break;
+
+                long elapsedTicks = Stopwatch.GetTimestamp() - Interlocked.Read(ref _lastRxTicks);
+                if (elapsedTicks > _readIdleTimeout.TotalSeconds * Stopwatch.Frequency)
+                {
+                    double elapsedSec = (double)elapsedTicks / Stopwatch.Frequency;
+                    _logger.LogWarning("Session {SessionId} read idle timeout ({Elapsed:F1}s > {Limit:F1}s); closing",
+                        SessionId, elapsedSec, _readIdleTimeout.TotalSeconds);
+                    await CloseAsync("ping_timeout", CancellationToken.None).ConfigureAwait(false);
+                    return;
+                }
 
                 long id = Interlocked.Increment(ref _nextPingId);
                 _pendingPings[id] = Stopwatch.GetTimestamp();

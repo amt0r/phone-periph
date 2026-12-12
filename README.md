@@ -43,7 +43,8 @@ Target devices: **OnePlus 11 (Android 16, compileSdk/targetSdk 36)** and **Windo
 - **Stage 4 — Phone Mic -> PC Virtual Mic** *(done)*: Mic capture on Android 16 (`S1`) and VB-Cable/WAV sink on Windows (`S2`).
 - **Stage 5 — PC Audio -> Phone Speaker** *(done)*: Windows `WasapiLoopbackSource` (`IMMNotificationClient` device switching) + Android `AudioTrack` low-latency playback with jitter/drift control.
 - **Stage 6 — Phone Audio -> PC + Loop Prevention** *(done)*: Android audio-only `MediaProjectionCaptureBackend` (`S3`, no `VirtualDisplay`), Windows `PhoneAudioFeature` (`WasapiDefaultRenderSink` with `IMMNotificationClient`), and `ProcessExcludingLoopback` (`S4`, automatic loop prevention when both audio directions run).
-- **Stage 7+ — Air Mouse, Keyboard & Auto-Discovery** *(planned)*: Gyroscope air mouse, keyboard input, and LAN/USB zero-config discovery.
+- **Stage 7 — Automatic Endpoint Discovery & Transport Switching** *(done)*: Windows `IEndpointResolver` chain (`UsbTetherResolver` -> `LastKnownResolver` -> `MdnsResolver` via `Zeroconf`), staggered parallel racing (USB immediate, others +500 ms), first-auth-wins, `NetworkChange` monitoring, seamless higher-priority migration without dropping active audio features, and Android `NsdManager` (`_phoneperiph._tcp`) + `ConnectivityManager.NetworkCallback` transport logging.
+- **Stage 8+ — Air Mouse & Keyboard** *(planned)*: Gyroscope air mouse and keyboard input.
 
 ## How to Run and Manual Test
 
@@ -162,3 +163,58 @@ Verified directly on **OnePlus 11 (`CPH2447`, OxygenOS `CPH2447_16.0.5.1302(EX01
    - Leave both directions running for **5 minutes** and verify no echo or feedback builds up.
 4. **Verify `MediaProjection.Callback.onStop` (Spike S3):**
    - Lock the phone screen or stop casting from the system status bar; confirm the phone log records `MediaProjection.Callback.onStop: reason=...` and transitions cleanly.
+
+---
+
+### Stage 7 — Automatic Endpoint Discovery & Transport Switching
+
+#### 1. OnePlus 11 (OxygenOS 16): Auto-Start USB Tethering on Cable Plug-In
+Verified directly on **OnePlus 11 (`CPH2447`, OxygenOS `CPH2447_16.0.5.1302(EX01)`, Android 16)**:
+
+1. **Enable Developer Options** (if not already enabled):
+   - Open **Settings** -> **About device** -> **Version** and tap **Build number** (or **Version number**) 7 times, then enter your PIN.
+2. **Set Default USB Configuration to USB Tethering**:
+   - Open **Settings** -> **System & update** -> **Developer Options**.
+   - Scroll to the **Networking** section and tap **Default USB configuration** (*"Select USB configuration"*).
+   - Select **USB tethering** (options shown: *Charging only (not for data transfer)*, *File transfer / Android Auto*, *File transfer (PTP)*, *USB tethering*, *MIDI*).
+   - *(Tip: if **Default USB configuration** appears disabled/greyed out, unplug the USB cable first or enable **USB debugging** under **Debugging** while changing the setting.)*
+   - *(Reminder from Spike S5: if OxygenOS blocks turning on USB tethering while PhonePeriph is already running, force-stop PhonePeriph once or plug USB in before starting `LinkService`, or reboot after configuring.)*
+
+#### 2. Windows 11: Set USB Tethering Interface Metric (Keep Internet on Wi-Fi / Ethernet)
+By default Windows may assign the USB RNDIS adapter a low interface metric and route all internet traffic through your phone's cellular/Wi-Fi connection. Raise the USB adapter's IPv4 metric (e.g., to `500`) so default internet traffic stays on your PC's Wi-Fi/Ethernet adapter while local USB-tether traffic to the phone gateway (`10.x.x.x:47800`) still uses USB:
+
+- **Option A — PowerShell (Run as Administrator):**
+  1. Plug in the phone with USB tethering active and list adapters:
+     ```powershell
+     Get-NetIPInterface -AddressFamily IPv4 | Format-Table ifIndex, InterfaceAlias, InterfaceMetric, ConnectionState -AutoSize
+     ```
+     Identify the USB tethering adapter (e.g., `Ethernet 2` or `Remote NDIS based Internet Sharing Device`, usually listed with a low metric such as `25`).
+  2. Set its IPv4 interface metric to `500`:
+     ```powershell
+     Set-NetIPInterface -InterfaceAlias "<USB_ADAPTER_ALIAS>" -AddressFamily IPv4 -InterfaceMetric 500
+     ```
+  3. Verify the default route (`0.0.0.0/0`) prefers your PC Wi-Fi/Ethernet adapter (lowest `RouteMetric + InterfaceMetric`):
+     ```powershell
+     Get-NetRoute -DestinationPrefix "0.0.0.0/0" -AddressFamily IPv4 | Sort-Object RouteMetric
+     ```
+- **Option B — Windows GUI (`ncpa.cpl`):**
+  1. Press `Win + R`, run `ncpa.cpl`, right-click the **Remote NDIS based Internet Sharing Device** / **USB Ethernet/RNDIS** adapter -> **Properties**.
+  2. Double-click **Internet Protocol Version 4 (TCP/IPv4)** -> **Advanced...**.
+  3. Uncheck **Automatic metric**, enter **Interface metric**: `500`, and click **OK**.
+
+#### 3. How to Run & Manual Test (Stage 7)
+1. **Build & Install:**
+   - Build and install `Phone\app\build\outputs\apk\debug\app-debug.apk` on OnePlus 11.
+   - Start `LinkService` on the phone (make sure the shared 32-byte Base64 `secret` matches `%AppData%\PhonePeriph\config.json`, and note that `"phoneHost"` in `config.json` can now be left empty `""`).
+   - Run `windows\Agent\bin\Debug\net8.0-windows\PhonePeriph.Agent.exe` (or `dotnet run --project windows\Agent\PhonePeriph.Agent.csproj`).
+2. **Test 1 — PC boot / Agent start while phone is already running:**
+   - Start `PhonePeriph.Agent.exe` with `"phoneHost": ""` (no manual IP). Confirm it discovers the phone via USB tether (`usb-tether`), `last-known`, or mDNS (`_phoneperiph._tcp`, TXT `deviceId`), authenticates, saves `lastKnownHost` / `lastKnownDeviceId` to `config.json`, and logs `Connected via ... in ...ms`.
+3. **Test 2 — Cable plugged during an active Wi-Fi session (Seamless Migration):**
+   - Start connected over Wi-Fi (`mdns` or `last-known`) with **Mic** or **PC Audio** streaming.
+   - Plug the USB cable into the PC (with Default USB configuration = **USB tethering**).
+   - Confirm PC logs `Detected higher-priority endpoint ... via usb-tether`, `MicFeature/PcAudioFeature/PhoneAudioFeature migrated seamlessly`, `Migrated session ... -> usb-tether(...) in ...ms`, and Phone logs `Session ... carried by transport=USB tether interface=rndis0 ...` + `Seamless handover` without stopping audio or invalidating `MediaProjection`.
+4. **Test 3 — Cable unplugged (Automatic Fallback):**
+   - Unplug the USB cable mid-session; confirm PC detects disconnect (`NetworkChange` / `ping_timeout` <= 4 s), falls back to Wi-Fi (`last-known` / `mdns`), logs `Reconnection/fallback completed in ...ms`, and auto-resumes active audio features.
+5. **Test 4 — Phone moved to another Wi-Fi network:**
+   - Switch the phone (and/or PC) to another Wi-Fi network/AP; confirm Android `ConnectivityManager.NetworkCallback` logs the network transition and re-registers `_phoneperiph._tcp` via `NsdManager`, and PC re-discovers and reconnects automatically.
+   - Record all measured times and audio gaps in `docs/SPIKES.md`.

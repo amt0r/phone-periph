@@ -36,6 +36,18 @@ public sealed class AgentConfigModel
     [JsonPropertyName("phoneHost")]
     public string PhoneHost { get; set; } = string.Empty;
 
+    [JsonPropertyName("lastKnownHost")]
+    public string LastKnownHost { get; set; } = string.Empty;
+
+    [JsonPropertyName("lastKnownPort")]
+    public int LastKnownPort { get; set; } = Transport.TcpTransport.DefaultPort;
+
+    [JsonPropertyName("lastKnownDeviceId")]
+    public string LastKnownDeviceId { get; set; } = string.Empty;
+
+    [JsonPropertyName("usbInterfacePatterns")]
+    public List<string> UsbInterfacePatterns { get; set; } = ["RNDIS", "Remote NDIS", "Android", "USB Ethernet"];
+
     [JsonPropertyName("virtualMicDeviceName")]
     public string VirtualMicDeviceName { get; set; } = "CABLE Input";
 
@@ -132,6 +144,18 @@ public sealed class AgentConfigStore : ISettingsStore
             }
 
             config.PhoneHost ??= string.Empty;
+            config.LastKnownHost ??= string.Empty;
+            config.LastKnownDeviceId ??= string.Empty;
+            if (config.LastKnownPort <= 0)
+            {
+                config.LastKnownPort = Transport.TcpTransport.DefaultPort;
+                createdOrUpdated = true;
+            }
+            if (config.UsbInterfacePatterns is null || config.UsbInterfacePatterns.Count == 0)
+            {
+                config.UsbInterfacePatterns = ["RNDIS", "Remote NDIS", "Android", "USB Ethernet"];
+                createdOrUpdated = true;
+            }
             config.VirtualMicDeviceName = string.IsNullOrWhiteSpace(config.VirtualMicDeviceName)
                 ? "CABLE Input"
                 : config.VirtualMicDeviceName;
@@ -192,6 +216,44 @@ public sealed class AgentConfigStore : ISettingsStore
         }
 
         SettingsChanged?.Invoke(new SettingsSnapshot(version, (JsonObject)doc.DeepClone()));
+    }
+
+    public async Task SaveLastKnownEndpointAsync(string host, int port, string? deviceId, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(host) || port <= 0) return;
+
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var config = _cached ?? new AgentConfigModel();
+            string normalizedHost = host.Trim();
+            string normalizedDeviceId = deviceId?.Trim() ?? string.Empty;
+
+            if (string.Equals(config.LastKnownHost, normalizedHost, StringComparison.OrdinalIgnoreCase) &&
+                config.LastKnownPort == port &&
+                (string.IsNullOrEmpty(normalizedDeviceId) ||
+                 string.Equals(config.LastKnownDeviceId, normalizedDeviceId, StringComparison.Ordinal)))
+            {
+                return;
+            }
+
+            config.LastKnownHost = normalizedHost;
+            config.LastKnownPort = port;
+            if (!string.IsNullOrEmpty(normalizedDeviceId))
+            {
+                config.LastKnownDeviceId = normalizedDeviceId;
+            }
+
+            await WriteConfigInternalAsync(config, ct).ConfigureAwait(false);
+            _cached = config;
+            _logger.LogInformation("Saved last-known endpoint {Host}:{Port} (deviceId={DeviceId})",
+                config.LastKnownHost, config.LastKnownPort,
+                string.IsNullOrEmpty(config.LastKnownDeviceId) ? "<none>" : config.LastKnownDeviceId);
+        }
+        finally
+        {
+            _gate.Release();
+        }
     }
 
     private async Task WriteConfigInternalAsync(AgentConfigModel config, CancellationToken ct)

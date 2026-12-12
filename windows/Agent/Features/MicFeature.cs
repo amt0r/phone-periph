@@ -34,6 +34,7 @@ public sealed class MicFeature : IFeature
     private ISession? _session;
     private IVirtualMicSink? _activeSink;
     private CancellationTokenSource? _runCts;
+    private CancellationTokenSource? _sessionRxCts;
     private Task? _rxTask;
     private Task? _controlRxTask;
     private Task? _pumpTask;
@@ -90,11 +91,13 @@ public sealed class MicFeature : IFeature
         Volatile.Write(ref _lastInputDbfs, AudioLevelMeter.MinDbfs);
 
         var runCts = new CancellationTokenSource();
+        var sessionRxCts = new CancellationTokenSource();
         lock (_gate)
         {
             _session = session;
             _activeSink = sink;
             _runCts = runCts;
+            _sessionRxCts = sessionRxCts;
         }
 
         if (!sink.IsAvailable())
@@ -112,15 +115,71 @@ public sealed class MicFeature : IFeature
             }
         }
 
-        _rxTask = Task.Run(() => ReceiveAudioLoopAsync(session, runCts.Token), CancellationToken.None);
-        _controlRxTask = Task.Run(() => ReceiveControlLoopAsync(session, runCts.Token), CancellationToken.None);
+        _rxTask = Task.Run(() => ReceiveAudioLoopAsync(session, sessionRxCts.Token), CancellationToken.None);
+        _controlRxTask = Task.Run(() => ReceiveControlLoopAsync(session, sessionRxCts.Token), CancellationToken.None);
         _pumpTask = Task.Run(() => PlaybackPumpLoopAsync(runCts.Token), CancellationToken.None);
         _statsTask = Task.Run(() => StatsLogLoopAsync(runCts.Token), CancellationToken.None);
+    }
+
+    public async Task MigrateSessionAsync(ISession session, CancellationToken ct = default)
+    {
+        CancellationTokenSource? oldRxCts;
+        Task? oldRxTask;
+        Task? oldControlTask;
+        bool shouldStart = false;
+
+        lock (_gate)
+        {
+            if (_runCts is null)
+            {
+                shouldStart = true;
+            }
+            oldRxCts = _sessionRxCts;
+            oldRxTask = _rxTask;
+            oldControlTask = _controlRxTask;
+            _sessionRxCts = null;
+            _rxTask = null;
+            _controlRxTask = null;
+        }
+
+        if (shouldStart)
+        {
+            await StartAsync(session, ct).ConfigureAwait(false);
+            return;
+        }
+
+        if (oldRxCts is not null)
+        {
+            oldRxCts.Cancel();
+            var rxTasks = new[] { oldRxTask, oldControlTask }.Where(t => t is not null).Cast<Task>();
+            try { await Task.WhenAll(rxTasks).WaitAsync(TimeSpan.FromSeconds(1), ct).ConfigureAwait(false); } catch { /* ignore */ }
+            oldRxCts.Dispose();
+        }
+
+        var nextRxCts = new CancellationTokenSource();
+        lock (_gate)
+        {
+            _session = session;
+            _sessionRxCts = nextRxCts;
+        }
+
+        _rxTask = Task.Run(() => ReceiveAudioLoopAsync(session, nextRxCts.Token), CancellationToken.None);
+        _controlRxTask = Task.Run(() => ReceiveControlLoopAsync(session, nextRxCts.Token), CancellationToken.None);
+        _logger.LogInformation("MicFeature migrated seamlessly to session={SessionId} (streaming={Streaming})",
+            session.SessionId, _streamActive);
+
+        if (_streamActive)
+        {
+            var audioParams = new AudioParams(SampleRate, ChannelsCount, AudioParams.CodecPcm16);
+            await SendControlAsync(session, new ControlMessage.StartFeature(FeatureId, audioParams.ToJsonObject()), ct)
+                .ConfigureAwait(false);
+        }
     }
 
     public async Task StopAsync(CancellationToken ct = default)
     {
         CancellationTokenSource? cts;
+        CancellationTokenSource? rxCts;
         Task? rxTask;
         Task? controlTask;
         Task? pumpTask;
@@ -130,6 +189,7 @@ public sealed class MicFeature : IFeature
         lock (_gate)
         {
             cts = _runCts;
+            rxCts = _sessionRxCts;
             rxTask = _rxTask;
             controlTask = _controlRxTask;
             pumpTask = _pumpTask;
@@ -137,6 +197,7 @@ public sealed class MicFeature : IFeature
             sink = _activeSink;
 
             _runCts = null;
+            _sessionRxCts = null;
             _rxTask = null;
             _controlRxTask = null;
             _pumpTask = null;
@@ -147,6 +208,7 @@ public sealed class MicFeature : IFeature
 
         _streamActive = false;
 
+        rxCts?.Cancel();
         if (cts is not null)
         {
             cts.Cancel();
@@ -154,6 +216,7 @@ public sealed class MicFeature : IFeature
             try { await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(2), ct).ConfigureAwait(false); } catch { /* ignore */ }
             cts.Dispose();
         }
+        rxCts?.Dispose();
 
         if (sink is not null && _sinkOpened)
         {
@@ -213,6 +276,7 @@ public sealed class MicFeature : IFeature
 
     private async Task ReceiveAudioLoopAsync(ISession session, CancellationToken ct)
     {
+        long lastFrameTicks = 0;
         try
         {
             await foreach (var frame in session.IncomingFramesAsync(Channels.Mic, ct).ConfigureAwait(false))
@@ -221,6 +285,17 @@ public sealed class MicFeature : IFeature
                 {
                     continue;
                 }
+
+                long nowTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+                if (lastFrameTicks > 0 && _streamActive)
+                {
+                    double gapMs = (nowTicks - lastFrameTicks) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                    if (gapMs > 80.0)
+                    {
+                        _logger.LogInformation("Mic audio gap detected: {GapMs:F0}ms", gapMs);
+                    }
+                }
+                lastFrameTicks = nowTicks;
 
                 if (!_sinkOpened)
                 {

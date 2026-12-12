@@ -12,13 +12,17 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import com.phoneperiph.MainActivity
 import com.phoneperiph.R
 import com.phoneperiph.data.LinkConfigRepository
@@ -35,7 +39,9 @@ import com.phoneperiph.session.RttStats
 import com.phoneperiph.session.SessionRole
 import com.phoneperiph.session.SessionState
 import com.phoneperiph.transport.NetworkInterfaceEnumerator
+import com.phoneperiph.transport.NsdAdvertiser
 import com.phoneperiph.transport.TcpTransport
+import com.phoneperiph.transport.classifySessionTransport
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -49,8 +55,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.net.Inet4Address
 import java.net.ServerSocket
 import java.net.SocketException
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 
 /**
@@ -71,6 +79,7 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
     @Inject lateinit var mediaProjectionForegroundController: MediaProjectionForegroundController
     @Inject lateinit var micFeature: MicFeature
     @Inject lateinit var phoneAudioFeature: PhoneAudioFeature
+    @Inject lateinit var nsdAdvertiser: NsdAdvertiser
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var heartbeatJob: Job? = null
@@ -91,12 +100,103 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
     private var wifiLock: WifiManager.WifiLock? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var screenReceiverRegistered = false
+    private var networkCallbackRegistered = false
+    private var tetherReceiverRegistered = false
+    private val wifiInterfaceNames = ConcurrentHashMap.newKeySet<String>()
+    private val networkTransports = ConcurrentHashMap<Network, String>()
+    private val networkInterfaces = ConcurrentHashMap<Network, String>()
+    private val networkIpv4s = ConcurrentHashMap<Network, List<String>>()
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> logSnapshot("SCREEN_OFF")
                 Intent.ACTION_SCREEN_ON -> logSnapshot("SCREEN_ON")
+            }
+        }
+    }
+
+    private val tetherReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != ACTION_TETHER_STATE_CHANGED) return
+            val activeTether = intent.getStringArrayListExtra("tetherArray")
+                ?: intent.getStringArrayListExtra("activeArray")
+            val ifaces = NetworkInterfaceEnumerator.listUpIpv4Interfaces()
+            statusHolder.update { it.copy(localInterfaces = ifaces) }
+            logBuffer.i(
+                TAG,
+                "TETHER_STATE_CHANGED active=${activeTether?.joinToString() ?: "none"} " +
+                    "ifaces=${ifaces.joinToString { "${it.name}=${it.ipv4Address}" }.ifEmpty { "none" }}"
+            )
+            nsdAdvertiser.reregister("tether_state_changed")
+        }
+    }
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            val cm = getSystemService(ConnectivityManager::class.java)
+            val caps = cm?.getNetworkCapabilities(network)
+            val lp = cm?.getLinkProperties(network)
+            val transport = classifyNetworkCapabilities(caps)
+            val iface = lp?.interfaceName ?: "unknown"
+            val ipv4s = extractIpv4Addresses(lp)
+
+            networkTransports[network] = transport
+            networkInterfaces[network] = iface
+            networkIpv4s[network] = ipv4s
+            if (transport == "WIFI" && iface != "unknown") {
+                wifiInterfaceNames.add(iface)
+            }
+
+            refreshInterfacesStatus()
+            logBuffer.i(TAG, "Network available: net=$network transport=$transport iface=$iface ipv4=$ipv4s")
+            nsdAdvertiser.reregister("network_available:$transport:$iface")
+        }
+
+        override fun onLost(network: Network) {
+            val prevTransport = networkTransports.remove(network) ?: "OTHER"
+            val prevIface = networkInterfaces.remove(network) ?: "unknown"
+            networkIpv4s.remove(network)
+            if (prevTransport == "WIFI") {
+                wifiInterfaceNames.remove(prevIface)
+            }
+
+            refreshInterfacesStatus()
+            logBuffer.i(TAG, "Network lost: net=$network transport=$prevTransport iface=$prevIface")
+            nsdAdvertiser.reregister("network_lost:$prevTransport:$prevIface")
+        }
+
+        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+            val transport = classifyNetworkCapabilities(networkCapabilities)
+            val prev = networkTransports.put(network, transport)
+            val iface = networkInterfaces[network]
+            if (transport == "WIFI" && iface != null && iface != "unknown") {
+                wifiInterfaceNames.add(iface)
+            } else if (prev == "WIFI" && transport != "WIFI" && iface != null) {
+                wifiInterfaceNames.remove(iface)
+            }
+            if (prev != null && prev != transport) {
+                logBuffer.i(TAG, "Network capabilities changed: net=$network $prev -> $transport iface=${iface ?: "unknown"}")
+                nsdAdvertiser.reregister("caps_changed:$transport")
+            }
+        }
+
+        override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+            val iface = linkProperties.interfaceName ?: "unknown"
+            val prevIface = networkInterfaces.put(network, iface)
+            val transport = networkTransports[network] ?: "OTHER"
+            if (transport == "WIFI" && iface != "unknown") {
+                wifiInterfaceNames.add(iface)
+            }
+            val ipv4s = extractIpv4Addresses(linkProperties)
+            val prevIpv4s = networkIpv4s.put(network, ipv4s)
+            if (prevIface != iface || prevIpv4s != ipv4s) {
+                refreshInterfacesStatus()
+                logBuffer.i(
+                    TAG,
+                    "Network link changed: net=$network transport=$transport iface=$iface ipv4=$ipv4s"
+                )
+                nsdAdvertiser.reregister("link_changed:$transport:$iface")
             }
         }
     }
@@ -190,6 +290,8 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
         runCatching { serverSocket?.close() }
         serverSocket = null
         unregisterScreenReceiver()
+        unregisterNetworkMonitors()
+        nsdAdvertiser.stop()
         releaseLocks()
 
         val oldSession = activeSession
@@ -221,6 +323,8 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
                 listeningPort = null,
                 sessionState = SessionState.Idle,
                 peerEndpoint = null,
+                activeTransport = null,
+                mdnsServiceName = null,
                 rttStats = RttStats(),
                 localInterfaces = NetworkInterfaceEnumerator.listUpIpv4Interfaces(),
                 wifiLockHeld = false,
@@ -416,6 +520,16 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
             runTcpListener()
         }
 
+        registerNetworkMonitors()
+
+        serviceScope.launch {
+            val deviceId = repository.getOrCreateDeviceId()
+            nsdAdvertiser.start(deviceId, TcpTransport.DEFAULT_PORT)
+            nsdAdvertiser.registeredServiceName.collect { svcName ->
+                statusHolder.update { it.copy(mdnsServiceName = svcName) }
+            }
+        }
+
         serviceScope.launch {
             syncLocksWithActiveFeatures()
             logSnapshot("SERVICE_STARTED($reason)")
@@ -528,23 +642,25 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
         authRateLimiter.recordSuccess(remoteIp)
 
         val localIp = transport.localAddress
-        val transportLabel = resolveTransportLabel(localIp)
+        val ifaces = NetworkInterfaceEnumerator.listUpIpv4Interfaces()
+        val transportInfo = classifySessionTransport(localIp, ifaces, wifiInterfaceNames)
+        val transportLabel = when (transportInfo.transportType) {
+            "USB tether" -> "tcp-usb(${transportInfo.interfaceName})"
+            "WIFI" -> "tcp-wifi(${transportInfo.interfaceName})"
+            else -> "tcp(${transportInfo.interfaceName})"
+        }
+        val activeTransportDisplay = "${transportInfo.transportType} (${transportInfo.interfaceName})"
+
+        logBuffer.i(
+            TAG,
+            "Session ${candidateSession.sessionId} carried by transport=${transportInfo.transportType} " +
+                "interface=${transportInfo.interfaceName} localIp=${transportInfo.localIp} remoteIp=$remoteIp"
+        )
 
         sessionMutex.withLock {
             val oldSession = activeSession
             val oldLogId = activeSessionLogId
             activeSessionMonitorJob?.cancel()
-
-            if (oldSession != null) {
-                logBuffer.i(TAG, "Replacing previous active session ${oldSession.sessionId}")
-                runCatching { featureRegistry.stopAll() }
-                runCatching { oldSession.sendByeAndClose("replaced_by_new_session") }
-                if (oldLogId != null) {
-                    runCatching {
-                        repository.recordServiceSessionEnd(oldLogId, oldSession.rttStats.value.avgMs)
-                    }
-                }
-            }
 
             activeSession = candidateSession
             activeSessionLogId = runCatching {
@@ -557,13 +673,29 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
                 it.copy(
                     sessionState = candidateSession.state.value,
                     peerEndpoint = remoteIp,
+                    activeTransport = activeTransportDisplay,
                     rttStats = candidateSession.rttStats.value
                 )
             }
 
+            // Re-attach features to the new session before closing the old session so active
+            // audio streams and MediaProjection consent migrate seamlessly without stopping.
             runCatching { featureRegistry.startAll(candidateSession) }
                 .onFailure { logBuffer.e(TAG, "Failed starting features on new session", it) }
             syncLocksWithActiveFeatures()
+
+            if (oldSession != null) {
+                logBuffer.i(
+                    TAG,
+                    "Seamless handover: closing old session ${oldSession.sessionId} after attaching ${candidateSession.sessionId}"
+                )
+                runCatching { oldSession.sendByeAndClose("replaced_by_new_session") }
+                if (oldLogId != null) {
+                    runCatching {
+                        repository.recordServiceSessionEnd(oldLogId, oldSession.rttStats.value.avgMs)
+                    }
+                }
+            }
 
             activeSessionMonitorJob = serviceScope.launch {
                 launch {
@@ -604,20 +736,81 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
             statusHolder.update {
                 it.copy(
                     sessionState = closedSession.state.value,
-                    peerEndpoint = null
+                    peerEndpoint = null,
+                    activeTransport = null
                 )
             }
         }
     }
 
-    private fun resolveTransportLabel(localIp: String): String {
-        val ifaces = NetworkInterfaceEnumerator.listUpIpv4Interfaces()
-        val matched = ifaces.firstOrNull { it.ipv4Address == localIp }
-        return when {
-            matched?.isUsbTether == true -> "tcp-usb(${matched.name})"
-            matched != null -> "tcp-lan(${matched.name})"
-            else -> "tcp"
+    private fun registerNetworkMonitors() {
+        if (!networkCallbackRegistered) {
+            val cm = getSystemService(ConnectivityManager::class.java)
+            if (cm != null) {
+                runCatching {
+                    val request = NetworkRequest.Builder().build()
+                    cm.registerNetworkCallback(request, networkCallback)
+                    networkCallbackRegistered = true
+                    logBuffer.i(TAG, "Registered ConnectivityManager.NetworkCallback")
+                }.onFailure { t ->
+                    logBuffer.w(TAG, "Failed registering NetworkCallback: ${t.message}")
+                }
+            }
         }
+        if (!tetherReceiverRegistered) {
+            runCatching {
+                val filter = IntentFilter(ACTION_TETHER_STATE_CHANGED)
+                ContextCompat.registerReceiver(
+                    this,
+                    tetherReceiver,
+                    filter,
+                    ContextCompat.RECEIVER_EXPORTED
+                )
+                tetherReceiverRegistered = true
+            }.onFailure { t ->
+                logBuffer.w(TAG, "Failed registering TETHER_STATE_CHANGED receiver: ${t.message}")
+            }
+        }
+    }
+
+    private fun unregisterNetworkMonitors() {
+        if (networkCallbackRegistered) {
+            val cm = getSystemService(ConnectivityManager::class.java)
+            runCatching { cm?.unregisterNetworkCallback(networkCallback) }
+            networkCallbackRegistered = false
+        }
+        if (tetherReceiverRegistered) {
+            runCatching { unregisterReceiver(tetherReceiver) }
+            tetherReceiverRegistered = false
+        }
+        networkTransports.clear()
+        networkInterfaces.clear()
+        networkIpv4s.clear()
+        wifiInterfaceNames.clear()
+    }
+
+    private fun refreshInterfacesStatus() {
+        val ifaces = NetworkInterfaceEnumerator.listUpIpv4Interfaces()
+        statusHolder.update { it.copy(localInterfaces = ifaces) }
+    }
+
+    private fun classifyNetworkCapabilities(caps: NetworkCapabilities?): String {
+        if (caps == null) return "OTHER"
+        return when {
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_USB) -> "USB tether"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "WIFI"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ETHERNET"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "CELLULAR"
+            else -> "OTHER"
+        }
+    }
+
+    private fun extractIpv4Addresses(lp: LinkProperties?): List<String> {
+        if (lp == null) return emptyList()
+        return lp.linkAddresses
+            .mapNotNull { it.address as? Inet4Address }
+            .filter { !it.isLoopbackAddress }
+            .mapNotNull { it.hostAddress }
     }
 
     /**
@@ -874,6 +1067,7 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
         private const val HEARTBEAT_INTERVAL_MS = 15_000L
         private const val WIFI_LOCK_TAG = "PhonePeriph:WifiLowLatencyLock"
         private const val WAKE_LOCK_TAG = "PhonePeriph:PartialWakeLock"
+        private const val ACTION_TETHER_STATE_CHANGED = "android.net.conn.TETHER_STATE_CHANGED"
 
         const val ACTION_START = "com.phoneperiph.action.START_LINK_SERVICE"
         const val ACTION_STOP = "com.phoneperiph.action.STOP_LINK_SERVICE"

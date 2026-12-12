@@ -226,8 +226,9 @@ private fun MainContent(
         append(" | Uptime: ${state.serviceStatus.uptimeSeconds}s")
         append("\n")
         append("Session: $sessionSummary")
+        state.serviceStatus.activeTransport?.let { append(" | Transport: $it") }
         append("\n")
-        append("RTT(60s): $rttSummary")
+        append("mDNS: ${state.serviceStatus.mdnsServiceName ?: "inactive"} | RTT(60s): $rttSummary")
         append("\n")
         append("IPs: $ifaceSummary")
         append("\n")

@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using PhonePeriph.Agent.Config;
 using PhonePeriph.Agent.Features;
 using PhonePeriph.Agent.Logging;
+using PhonePeriph.Agent.Session;
 
 namespace PhonePeriph.Agent.UI;
 
@@ -10,6 +11,7 @@ public sealed class LogForm : Form
 {
     private readonly LogBuffer _logBuffer;
     private readonly AgentConfigStore _configStore;
+    private readonly ConnectionManager _connectionManager;
     private readonly IFeatureRegistry _featureRegistry;
     private readonly MicFeature _micFeature;
     private readonly PcAudioFeature _pcAudioFeature;
@@ -26,6 +28,7 @@ public sealed class LogForm : Form
     public LogForm(
         LogBuffer logBuffer,
         AgentConfigStore configStore,
+        ConnectionManager connectionManager,
         IFeatureRegistry featureRegistry,
         MicFeature micFeature,
         PcAudioFeature pcAudioFeature,
@@ -34,6 +37,7 @@ public sealed class LogForm : Form
     {
         _logBuffer = logBuffer;
         _configStore = configStore;
+        _connectionManager = connectionManager;
         _featureRegistry = featureRegistry;
         _micFeature = micFeature;
         _pcAudioFeature = pcAudioFeature;
@@ -129,6 +133,7 @@ public sealed class LogForm : Form
 
         _logBuffer.LineAdded += OnLogLineAdded;
         _featureRegistry.FeatureStateChanged += OnFeatureStateChanged;
+        _connectionManager.StatusChanged += OnConnectionStatusChanged;
 
         Load += async (_, _) => await RefreshHeaderAsync();
     }
@@ -150,6 +155,7 @@ public sealed class LogForm : Form
 
         _logBuffer.LineAdded -= OnLogLineAdded;
         _featureRegistry.FeatureStateChanged -= OnFeatureStateChanged;
+        _connectionManager.StatusChanged -= OnConnectionStatusChanged;
         base.OnFormClosing(e);
     }
 
@@ -215,14 +221,31 @@ public sealed class LogForm : Form
         try
         {
             var cfg = await _configStore.LoadOrCreateAsync();
-            var host = string.IsNullOrWhiteSpace(cfg.PhoneHost) ? "(unset)" : cfg.PhoneHost;
+            var st = _connectionManager.Status;
+            var host = st.PhoneHost ?? (string.IsNullOrWhiteSpace(cfg.LastKnownHost)
+                ? (string.IsNullOrWhiteSpace(cfg.PhoneHost) ? "(auto)" : cfg.PhoneHost)
+                : cfg.LastKnownHost);
+            var transport = st.ResolverId ?? st.TransportId ?? "none";
             _statusLabel.Text =
-                $"DeviceId: {cfg.DeviceId}  |  Name: {cfg.DeviceName}  |  PhoneHost: {host}  |  Settings v{cfg.Settings.Version}";
+                $"State: {st.State} [{transport}]  |  Host: {host}  |  Name: {cfg.DeviceName}  |  Settings v{cfg.Settings.Version}";
             UpdateFeaturesLabel();
         }
         catch (Exception ex)
         {
             _statusLabel.Text = $"Config error: {ex.Message}";
+        }
+    }
+
+    private void OnConnectionStatusChanged(ConnectionStatus status)
+    {
+        if (IsDisposed || !IsHandleCreated) return;
+        if (InvokeRequired)
+        {
+            BeginInvoke(() => _ = RefreshHeaderAsync());
+        }
+        else
+        {
+            _ = RefreshHeaderAsync();
         }
     }
 

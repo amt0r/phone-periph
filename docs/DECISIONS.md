@@ -145,3 +145,24 @@
 
 ### D26. Deferred Scope Note — Zero-Config Auto-Connect on PC Boot (Post-Stage 6)
 - **Note:** Currently `PhonePeriph.Agent.exe` supports Windows **Autostart** (`HKCU\...\Run`) and connects outbound to the configured `phoneHost:47800` while `LinkService` listens on `:47800` (auto-started on phone reboot via `BootReceiver`). Automatic zero-config discovery/connection when the PC boots without manually editing `phoneHost` (via LAN/USB mDNS or UDP discovery `_phoneperiph._tcp`, and optional reverse/phone-initiated reconnect) is out of Stage 6 scope and deferred to a later stage.
+
+---
+
+## Stage 7 — Automatic Endpoint Discovery & Transport Switching
+
+### D27. Windows mDNS Library (`Zeroconf 3.7.16`)
+- **Decision:** Add NuGet package `Zeroconf` `3.7.16` ([NuGet Zeroconf 3.7.16](https://www.nuget.org/packages/Zeroconf/3.7.16), [Novotnyllc/Zeroconf](https://github.com/novotnyllc/Zeroconf)) to `PhonePeriph.Agent.csproj` (`net8.0-windows`) for `MdnsResolver` (`_phoneperiph._tcp.local.`).
+- **Finding:** In `Zeroconf 3.7.16`, `IService.Properties` is typed as `IReadOnlyList<IReadOnlyDictionary<string, string>>` (one dictionary per TXT block), so `MdnsResolver` iterates all dictionaries in `service.Properties` case-insensitively to extract `deviceId`.
+
+### D28. Staggered Parallel Resolver Racing & Seamless Higher-Priority Migration
+- **Decision:** `ConnectionManager` runs all registered `IEndpointResolver` implementations in parallel with staggered starts:
+  1. `UsbTetherResolver` (`Priority = 1`, `StartDelay = 0 ms`) — enumerates `Up` non-loopback interfaces matching configurable `usbInterfacePatterns` (`["RNDIS", "Remote NDIS", "Android", "USB Ethernet"]`), extracts IPv4 gateway addresses, and probes port `47800` with a `300 ms` timeout.
+  2. `LastKnownResolver` (`Priority = 2`, `StartDelay = 500 ms`) — reads `lastKnownHost:lastKnownPort` (and optional `phoneHost` fallback) from `config.json`.
+  3. `MdnsResolver` (`Priority = 3`, `StartDelay = 500 ms`) — queries `_phoneperiph._tcp.local.` and extracts `deviceId` from TXT records.
+- **First-Auth-Wins & Migration:** The first endpoint that completes mutual authentication wins and cancels competing dial attempts. While connected on a lower-priority endpoint (`Priority > 1`), `ConnectionManager` monitors `SystemNetworkChangeMonitor` (`NetworkChange.NetworkAddressChanged` / `NetworkAvailabilityChanged`, debounced 300 ms) plus a 3 s lightweight higher-priority probe. When a higher-priority endpoint authenticates, `FeatureRegistry.MigrateAllAsync` swaps the active `ISession` inside `MicFeature`, `PcAudioFeature`, and `PhoneAudioFeature` without closing audio sinks/loopback sources or dropping `MediaProjection` consent, then sends `Bye("migrated_to_higher_priority")` on the old session.
+- **Read Idle Timeout:** Both `ProtocolSession` implementations enforce a 4 s read-idle check (`ping_timeout`) in their 1 s ping loop so silent cable unplugs or Wi-Fi roams close stale sockets promptly instead of waiting for TCP keepalive (~2 hours on Windows).
+
+### D29. Android `NsdManager` Registration & `ConnectivityManager.NetworkCallback`
+- **Decision:** `NsdAdvertiser` registers `_phoneperiph._tcp` with TXT attributes `deviceId` and `v=1` via `NsdManager.registerService` (`PROTOCOL_DNS_SD`) whenever `LinkService` runs, using debounced (500 ms) unregister-then-reregister with a fresh `RegistrationListener` instance whenever `ConnectivityManager.NetworkCallback` (`NetworkRequest.Builder().build()` without `NET_CAPABILITY_INTERNET` filter so local/tether links are observed) or `android.net.conn.TETHER_STATE_CHANGED` fires.
+- **Seamless Handover on Android:** In `LinkService.handleInboundConnection`, when replacing an existing authenticated session, `featureRegistry.startAll(candidateSession)` re-attaches `MicFeature`, `PcAudioFeature`, and `PhoneAudioFeature` to the new session *before* closing the old session (`replaced_by_new_session`), preserving active `AudioTrack`, `AudioRecord`, and `MediaProjection` without calling `featureRegistry.stopAll()`.
+- **Sources:** [Android NsdManager](https://developer.android.com/reference/android/net/nsd/NsdManager), [Android NsdServiceInfo.setAttribute](https://developer.android.com/reference/android/net/nsd/NsdServiceInfo#setAttribute(java.lang.String,%20java.lang.String)), [Android ConnectivityManager.NetworkCallback](https://developer.android.com/reference/android/net/ConnectivityManager.NetworkCallback).

@@ -58,7 +58,7 @@ class MicFeature @Inject constructor(
     private val _audioSource = MutableStateFlow(MicAudioSource.MIC)
     val audioSource: StateFlow<MicAudioSource> = _audioSource.asStateFlow()
 
-    private var activeSession: Session? = null
+    @Volatile private var activeSession: Session? = null
     private var controlJob: Job? = null
     private var captureJob: Job? = null
     private var statsJob: Job? = null

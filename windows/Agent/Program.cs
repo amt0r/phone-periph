@@ -62,6 +62,10 @@ internal static class Program
         services.AddSingleton<AutostartManager>();
 
         services.AddSingleton<Func<ITransport>>(_ => () => new TcpTransport());
+        services.AddSingleton<INetworkChangeMonitor, SystemNetworkChangeMonitor>();
+        services.AddSingleton<IEndpointResolver, UsbTetherResolver>();
+        services.AddSingleton<IEndpointResolver, LastKnownResolver>();
+        services.AddSingleton<IEndpointResolver, MdnsResolver>();
         services.AddSingleton<ISession, LocalStubSession>();
         services.AddSingleton<IVirtualMicSink, VbCableSink>();
         services.AddSingleton<IVirtualMicSink, WavFileSink>();

@@ -59,6 +59,7 @@ class ProtocolSession(
     private val writeTimeoutMs: Long = DEFAULT_WRITE_TIMEOUT_MS,
     private val pingIntervalMs: Long = DEFAULT_PING_INTERVAL_MS,
     private val rttLogIntervalMs: Long = DEFAULT_RTT_LOG_INTERVAL_MS,
+    private val readIdleTimeoutMs: Long = DEFAULT_READ_IDLE_TIMEOUT_MS,
     private val onAuthFailed: ((String) -> Unit)? = null
 ) : Session {
 
@@ -85,6 +86,7 @@ class ProtocolSession(
 
     private val decoder = FrameDecoder()
     private val closed = AtomicBoolean(false)
+    private val lastRxNs = AtomicLong(System.nanoTime())
 
     private var readJob: Job? = null
     private var writeJob: Job? = null
@@ -97,6 +99,7 @@ class ProtocolSession(
      */
     suspend fun startAndAuthenticate(): Boolean {
         if (closed.get()) return false
+        lastRxNs.set(System.nanoTime())
         _state.value = SessionState.Handshaking
         log('I', TAG, "Session $sessionId starting handshake as $role")
 
@@ -252,6 +255,12 @@ class ProtocolSession(
             while (isActive && !closed.get()) {
                 delay(pingIntervalMs)
                 if (_state.value !is SessionState.Authenticated) break
+                val idleMs = (System.nanoTime() - lastRxNs.get()) / 1_000_000L
+                if (idleMs > readIdleTimeoutMs) {
+                    log('W', TAG, "Session $sessionId read idle timeout (${idleMs}ms > ${readIdleTimeoutMs}ms); closing")
+                    close("ping_timeout")
+                    break
+                }
                 val id = nextPingId.getAndIncrement()
                 pendingPings[id] = System.nanoTime()
                 pruneStalePings()
@@ -299,6 +308,7 @@ class ProtocolSession(
                     close(reason)
                     return
                 }
+                lastRxNs.set(System.nanoTime())
                 val frames = decoder.feed(buf, 0, read)
                 for (frame in frames) {
                     handleIncomingFrame(frame)
@@ -408,6 +418,7 @@ class ProtocolSession(
         const val DEFAULT_WRITE_TIMEOUT_MS = 5_000L
         const val DEFAULT_PING_INTERVAL_MS = 1_000L
         const val DEFAULT_RTT_LOG_INTERVAL_MS = 5_000L
+        const val DEFAULT_READ_IDLE_TIMEOUT_MS = 4_000L
 
         val DEFAULT_CAPS = listOf("mic", "pcAudio", "phoneAudio", "mouse", "keyboard")
 

@@ -171,6 +171,59 @@ public sealed class PcAudioFeature : IFeature
         Transition(FeatureState.Active, $"source={_loopbackSource.Id}");
     }
 
+    public async Task MigrateSessionAsync(ISession session, CancellationToken ct = default)
+    {
+        CancellationTokenSource? oldSessionCts;
+        Task? oldControlTask;
+        bool shouldStart = false;
+
+        lock (_gate)
+        {
+            if (_sessionCts is null)
+            {
+                shouldStart = true;
+            }
+            oldSessionCts = _sessionCts;
+            oldControlTask = _controlRxTask;
+            _sessionCts = null;
+            _controlRxTask = null;
+        }
+
+        if (shouldStart)
+        {
+            await StartAsync(session, ct).ConfigureAwait(false);
+            return;
+        }
+
+        if (oldSessionCts is not null)
+        {
+            oldSessionCts.Cancel();
+            if (oldControlTask is not null)
+            {
+                try { await oldControlTask.WaitAsync(TimeSpan.FromSeconds(1), ct).ConfigureAwait(false); } catch { /* ignore */ }
+            }
+            oldSessionCts.Dispose();
+        }
+
+        var nextSessionCts = new CancellationTokenSource();
+        lock (_gate)
+        {
+            _session = session;
+            _sessionCts = nextSessionCts;
+        }
+
+        _controlRxTask = Task.Run(() => ReceiveControlLoopAsync(session, nextSessionCts.Token), CancellationToken.None);
+        _logger.LogInformation("PcAudioFeature migrated seamlessly to session={SessionId} (streaming={Streaming})",
+            session.SessionId, _streaming);
+
+        if (_streaming)
+        {
+            var audioParams = new AudioParams(SampleRate, ChannelsCount, AudioParams.CodecPcm16);
+            await SendControlAsync(session, new ControlMessage.StartFeature(FeatureId, audioParams.ToJsonObject()), ct)
+                .ConfigureAwait(false);
+        }
+    }
+
     public async Task StopAsync(CancellationToken ct = default)
     {
         await StopStreamingInternalAsync("session_stopped").ConfigureAwait(false);
@@ -272,7 +325,7 @@ public sealed class PcAudioFeature : IFeature
         }
 
         CancellationToken streamToken = _streamCts.Token;
-        _pumpTask = Task.Run(() => SenderPumpLoopAsync(session, streamToken), CancellationToken.None);
+        _pumpTask = Task.Run(() => SenderPumpLoopAsync(streamToken), CancellationToken.None);
         _statsTask = Task.Run(() => StatsLogLoopAsync(streamToken), CancellationToken.None);
 
         Transition(FeatureState.Active, $"streaming({_loopbackSource.CurrentDeviceName ?? _loopbackSource.Id})");
@@ -337,7 +390,7 @@ public sealed class PcAudioFeature : IFeature
         Volatile.Write(ref _lastOutputDbfs, dbfs);
     }
 
-    private async Task SenderPumpLoopAsync(ISession session, CancellationToken ct)
+    private async Task SenderPumpLoopAsync(CancellationToken ct)
     {
         bool timerPeriodSet = timeBeginPeriod(1) == 0;
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(FrameDurationMs));
@@ -347,6 +400,9 @@ public sealed class PcAudioFeature : IFeature
             while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
             {
                 if (!_streaming) break;
+                ISession? session;
+                lock (_gate) session = _session;
+                if (session is null) continue;
 
                 ulong timestampUs = (ulong)(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() * 1000L);
                 Frame frame;

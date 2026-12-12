@@ -58,7 +58,7 @@ class PhoneAudioFeature @Inject constructor(
     private val _consentRequests = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val consentRequests: SharedFlow<String> = _consentRequests.asSharedFlow()
 
-    private var activeSession: Session? = null
+    @Volatile private var activeSession: Session? = null
     private var controlJob: Job? = null
     private var captureJob: Job? = null
     private var statsJob: Job? = null

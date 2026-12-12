@@ -56,7 +56,7 @@ class PcAudioFeature @Inject constructor(
     private val _state = MutableStateFlow<FeatureState>(FeatureState.Off)
     override val state: StateFlow<FeatureState> = _state.asStateFlow()
 
-    private var activeSession: Session? = null
+    @Volatile private var activeSession: Session? = null
     private var controlJob: Job? = null
     private var audioRxJob: Job? = null
     private var statsJob: Job? = null
@@ -137,10 +137,20 @@ class PcAudioFeature @Inject constructor(
     }
 
     private suspend fun listenAudioLoop(session: Session) {
+        var lastFrameNs = 0L
         try {
             session.incomingFrames(Channels.PC_AUDIO).collect { frame ->
                 if (frame.kind != 0) return@collect
                 if (System.currentTimeMillis() < suppressIncomingUntilMs) return@collect
+
+                val nowNs = System.nanoTime()
+                if (lastFrameNs > 0L && playbackRunning.get()) {
+                    val gapMs = (nowNs - lastFrameNs) / 1_000_000L
+                    if (gapMs > 80L) {
+                        logBuffer.i(TAG, "PcAudio rx gap detected: ${gapMs}ms")
+                    }
+                }
+                lastFrameNs = nowNs
 
                 if (!playbackRunning.get()) {
                     startPlaybackInternal(trigger = "incoming_frame")

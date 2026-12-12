@@ -16,6 +16,8 @@ data class LinkServiceStatus(
     val listeningPort: Int? = null,
     val sessionState: SessionState = SessionState.Idle,
     val peerEndpoint: String? = null,
+    val activeTransport: String? = null,
+    val mdnsServiceName: String? = null,
     val rttStats: RttStats = RttStats(),
     val localInterfaces: List<LocalNetworkInterface> = emptyList(),
     val wifiLockHeld: Boolean = false,

@@ -25,8 +25,11 @@ public sealed class AgentHostedService : IHostedService
     {
         var config = await _configStore.LoadOrCreateAsync(cancellationToken).ConfigureAwait(false);
         _logger.LogInformation(
-            "PhonePeriph Agent started (Stage=3, DeviceId={DeviceId}, Name={DeviceName}, PhoneHost={PhoneHost})",
-            config.DeviceId, config.DeviceName, string.IsNullOrWhiteSpace(config.PhoneHost) ? "<unset>" : config.PhoneHost);
+            "PhonePeriph Agent started (Stage=7, DeviceId={DeviceId}, Name={DeviceName}, PhoneHost={PhoneHost}, LastKnown={LastKnown})",
+            config.DeviceId,
+            config.DeviceName,
+            string.IsNullOrWhiteSpace(config.PhoneHost) ? "<unset>" : config.PhoneHost,
+            string.IsNullOrWhiteSpace(config.LastKnownHost) ? "<unset>" : $"{config.LastKnownHost}:{config.LastKnownPort}");
 
         _connectionManager.Start();
     }

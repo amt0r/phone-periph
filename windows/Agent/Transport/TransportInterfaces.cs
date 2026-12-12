@@ -19,7 +19,13 @@ public sealed record TransportState(
     public static TransportState Error(string reason) => new(TransportStatus.Error, Reason: reason);
 }
 
-public sealed record Endpoint(string Host, int Port, string TransportId);
+public sealed record Endpoint(
+    string Host,
+    int Port,
+    string TransportId,
+    string? ResolverId = null,
+    int Priority = int.MaxValue,
+    string? DeviceId = null);
 
 /// <summary>
 /// Byte-stream transport abstraction (USB tethering, LAN TCP, etc.).
@@ -43,5 +49,7 @@ public interface ITransport
 public interface IEndpointResolver
 {
     string Id { get; }
+    int Priority { get; }
+    TimeSpan StartDelay { get; }
     Task<IReadOnlyList<Endpoint>> ResolveAsync(string? preferredHost, CancellationToken ct = default);
 }

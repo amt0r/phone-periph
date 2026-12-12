@@ -31,6 +31,7 @@ public interface IFeature
     event Action<FeatureState>? StateChanged;
 
     Task StartAsync(ISession session, CancellationToken ct = default);
+    Task MigrateSessionAsync(ISession session, CancellationToken ct = default) => StartAsync(session, ct);
     Task StopAsync(CancellationToken ct = default);
 }
 
@@ -42,6 +43,7 @@ public interface IFeatureRegistry
 
     IFeature? Get(string id);
     Task StartAllAsync(ISession session, CancellationToken ct = default);
+    Task MigrateAllAsync(ISession session, CancellationToken ct = default);
     Task StopAllAsync(CancellationToken ct = default);
 }
 
@@ -87,6 +89,15 @@ public sealed class FeatureRegistry : IFeatureRegistry
         {
             _logger.LogInformation("Starting feature '{FeatureId}' (session={SessionId})", feature.Id, session.SessionId);
             await feature.StartAsync(session, ct).ConfigureAwait(false);
+        }
+    }
+
+    public async Task MigrateAllAsync(ISession session, CancellationToken ct = default)
+    {
+        foreach (var feature in _features.Values)
+        {
+            _logger.LogInformation("Migrating feature '{FeatureId}' to session={SessionId}", feature.Id, session.SessionId);
+            await feature.MigrateSessionAsync(session, ct).ConfigureAwait(false);
         }
     }
 

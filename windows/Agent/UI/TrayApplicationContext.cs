@@ -217,15 +217,16 @@ public sealed class TrayApplicationContext : ApplicationContext
             _notifyIcon.Icon = icon;
         }
 
+        string transportTag = status.ResolverId ?? status.TransportId ?? "tcp";
         string text = status.State switch
         {
             ConnectionState.Idle => "PhonePeriph: Idle",
-            ConnectionState.Connecting => $"PhonePeriph: Connecting ({status.PhoneHost})",
-            ConnectionState.Authenticating => $"PhonePeriph: Authenticating ({status.PhoneHost})",
+            ConnectionState.Connecting => "PhonePeriph: Discovering...",
+            ConnectionState.Authenticating => $"PhonePeriph: Auth ({status.PhoneHost})",
             ConnectionState.Connected => status.RttStats?.LastMs is double rtt
-                ? $"PhonePeriph: Connected ({status.PeerName}, {rtt:F1}ms)"
-                : $"PhonePeriph: Connected ({status.PeerName})",
-            ConnectionState.Reconnecting => $"PhonePeriph: Reconnecting ({status.PhoneHost})",
+                ? $"PhonePeriph: {status.PeerName} [{transportTag}] {rtt:F1}ms"
+                : $"PhonePeriph: {status.PeerName} [{transportTag}]",
+            ConnectionState.Reconnecting => $"PhonePeriph: Reconnecting ({status.PhoneHost ?? "auto"})",
             _ => "PhonePeriph"
         };
 
