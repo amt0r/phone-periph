@@ -177,30 +177,29 @@ Verified directly on **OnePlus 11 (`CPH2447`, OxygenOS `CPH2447_16.0.5.1302(EX01
    - Open **Settings** -> **System & update** -> **Developer Options**.
    - Scroll to the **Networking** section and tap **Default USB configuration** (*"Select USB configuration"*).
    - Select **USB tethering** (options shown: *Charging only (not for data transfer)*, *File transfer / Android Auto*, *File transfer (PTP)*, *USB tethering*, *MIDI*).
-   - *(Tip: if **Default USB configuration** appears disabled/greyed out, unplug the USB cable first or enable **USB debugging** under **Debugging** while changing the setting.)*
-   - *(Reminder from Spike S5: if OxygenOS blocks turning on USB tethering while PhonePeriph is already running, force-stop PhonePeriph once or plug USB in before starting `LinkService`, or reboot after configuring.)*
+   - *(Tip: if **Default USB configuration** appears disabled/greyed out, unplug the USB cable first or enable **USB debugging** under **Debugging** while changing the setting. If OxygenOS immediately drops USB tethering back to Charging on one PC USB port, try another USB port on the laptop/motherboard.)*
 
 #### 2. Windows 11: Set USB Tethering Interface Metric (Keep Internet on Wi-Fi / Ethernet)
-By default Windows may assign the USB RNDIS adapter a low interface metric and route all internet traffic through your phone's cellular/Wi-Fi connection. Raise the USB adapter's IPv4 metric (e.g., to `500`) so default internet traffic stays on your PC's Wi-Fi/Ethernet adapter while local USB-tether traffic to the phone gateway (`10.x.x.x:47800`) still uses USB:
+By default Windows assigns the USB RNDIS adapter (`Ethernet 2` / `Remote NDIS based Internet Sharing Device`) a low automatic metric (~`25`), which is lower than `Wi-Fi` (e.g. `40`), causing Windows to route internet traffic through the phone's connection. Raise the USB adapter's **IPv4 and IPv6** metric to `500` so internet traffic stays on your PC's Wi-Fi/Ethernet adapter while local USB-tether traffic to the phone gateway (`10.x.x.x:47800`) still uses USB:
 
-- **Option A — PowerShell (Run as Administrator):**
-  1. Plug in the phone with USB tethering active and list adapters:
+- **Option A — PowerShell (Run as Administrator, with USB tethering plugged in):**
+  1. List connected adapters and find the USB tethering alias (typically `Ethernet 2` or `Remote NDIS based Internet Sharing Device`):
      ```powershell
-     Get-NetIPInterface -AddressFamily IPv4 | Format-Table ifIndex, InterfaceAlias, InterfaceMetric, ConnectionState -AutoSize
+     Get-NetIPInterface -AddressFamily IPv4 | Where-Object ConnectionState -eq 'Connected' | Format-Table ifIndex, InterfaceAlias, InterfaceMetric, AutomaticMetric -AutoSize
      ```
-     Identify the USB tethering adapter (e.g., `Ethernet 2` or `Remote NDIS based Internet Sharing Device`, usually listed with a low metric such as `25`).
-  2. Set its IPv4 interface metric to `500`:
+  2. Set both IPv4 and IPv6 interface metrics to `500` (replace `Ethernet 2` if your alias differs):
      ```powershell
-     Set-NetIPInterface -InterfaceAlias "<USB_ADAPTER_ALIAS>" -AddressFamily IPv4 -InterfaceMetric 500
+     Set-NetIPInterface -InterfaceAlias "Ethernet 2" -AddressFamily IPv4 -InterfaceMetric 500
+     Set-NetIPInterface -InterfaceAlias "Ethernet 2" -AddressFamily IPv6 -InterfaceMetric 500
      ```
-  3. Verify the default route (`0.0.0.0/0`) prefers your PC Wi-Fi/Ethernet adapter (lowest `RouteMetric + InterfaceMetric`):
+  3. Verify the default route (`0.0.0.0/0`) prefers your PC `Wi-Fi` / `Ethernet` adapter (lowest `RouteMetric + InterfaceMetric`):
      ```powershell
      Get-NetRoute -DestinationPrefix "0.0.0.0/0" -AddressFamily IPv4 | Sort-Object RouteMetric
      ```
 - **Option B — Windows GUI (`ncpa.cpl`):**
   1. Press `Win + R`, run `ncpa.cpl`, right-click the **Remote NDIS based Internet Sharing Device** / **USB Ethernet/RNDIS** adapter -> **Properties**.
-  2. Double-click **Internet Protocol Version 4 (TCP/IPv4)** -> **Advanced...**.
-  3. Uncheck **Automatic metric**, enter **Interface metric**: `500`, and click **OK**.
+  2. Double-click **Internet Protocol Version 4 (TCP/IPv4)** -> **Advanced...**, uncheck **Automatic metric**, enter **Interface metric**: `500`, and click **OK**.
+  3. Repeat for **Internet Protocol Version 6 (TCP/IPv6)** -> **Advanced...** -> **Interface metric**: `500`.
 
 #### 3. How to Run & Manual Test (Stage 7)
 1. **Build & Install:**

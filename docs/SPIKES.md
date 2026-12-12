@@ -87,13 +87,13 @@ Validation log for real-device and OS-level assumptions on **OnePlus 11 (Android
 - **Hypothesis:** Enabling USB tethering on OnePlus 11 creates a `rndis0` / `ncm*` IPv4 interface visible in `NetworkInterfaceEnumerator` and reachable from Windows 11.
 - **Setup:** OnePlus 11 (`CPH2447`, Android 16 / OxygenOS 16) connected via USB to Windows 11 PC.
 - **Procedure:**
-  1. Attempted to toggle USB tethering on while PhonePeriph was running -> failed with `"failed to turn on usb tethering"`.
-  2. Force-stopped PhonePeriph, enabled USB tethering (assigned `10.245.127.5`), then relaunched PhonePeriph and started `LinkService`.
-  3. Set `phoneHost` to `10.245.127.5` in `config.json` and launched `PhonePeriph.Agent.exe`.
-- **Result:** PARTIAL *(USB tethering link works cleanly once enabled, but OxygenOS 16 blocks enabling USB tethering while PhonePeriph is alive)*
-- **Numbers:** Phone USB tether IP: `10.245.127.5:47800`; handshake + auth completed in ~55 ms (`01:44:52.271` -> `01:44:52.326`).
-- **Notes:** While PhonePeriph is running in memory, Android Settings fails with `"failed to turn on usb tethering"`. Force-stopping PhonePeriph allows USB tethering to turn on immediately, after which PhonePeriph can be launched and connects over `10.245.127.5:47800`.
-- **Fallback:** Enable USB tethering *before* launching PhonePeriph (or force-stop PhonePeriph before toggling USB tethering), or use LAN Wi-Fi (`wlan0`).
+  1. Initial attempt on one laptop USB port caused OxygenOS 16 to drop `rndis:true -> rndis:false` after `127 ms` (`dumpsys tethering`) and revert to Charging/MTP (`"failed to turn on usb tethering"`).
+  2. Enabled USB debugging and moved the cable to another laptop USB port; USB tethering remained stable (`Ethernet 2` `Remote NDIS based Internet Sharing Device`, phone IP `10.245.127.5`).
+  3. Launched `PhonePeriph.Agent.exe` with `phoneHost=<unset>`; `UsbTetherResolver` discovered `10.245.127.5:47800` automatically.
+- **Result:** PASS *(verified on real OnePlus 11 / Android 16 <-> Windows 11 once connected to a stable USB port)*
+- **Numbers:** Phone USB tether IP: `10.245.127.5:47800`; `UsbTetherResolver` auto-connect + handshake + auth completed in `90 ms` (`03:06:29.004` -> `03:06:29.094`).
+- **Notes:** If a specific laptop USB port triggers an RNDIS reset (`rndis:true -> rndis:false` within ~127 ms) and falls back to Charging, switching to another USB port (and/or enabling USB debugging) resolves it immediately. Also Windows automatic interface metric gives `Ethernet 2` a lower metric than `Wi-Fi` (`40`), so set `InterfaceMetric 500` on `Ethernet 2` (IPv4 + IPv6) to keep internet traffic on Wi-Fi.
+- **Fallback:** Switch USB port / enable USB debugging, or fall back automatically to LAN Wi-Fi (`mdns` / `last-known`).
 
 ## S6 — Latency and clock drift Wi-Fi vs USB
 - **Hypothesis:** USB tethering provides significantly lower latency and tighter p95 tail than LAN Wi-Fi.
@@ -175,7 +175,11 @@ Validation log for real-device and OS-level assumptions on **OnePlus 11 (Android
 
 | Scenario | Metric | Target / Budget | Measured (Real Devices) | Notes |
 |---|---|---:|---|---|
-| 1. PC booted / Agent started while phone already running | Time to connect (`usb-tether` / `last-known` / `mdns`) | `<= 3–5 s` | **`2673 ms` (`2.67 s`)** via `mdns` (`192.168.0.104:47800`, `deviceId=d8c942cd-60ee-4ebe-ba9d-cf203585680e`) | Cold start with `phoneHost=<unset>` and `lastKnown=<unset>`; saved `lastKnownHost` to `config.json` automatically |
-| 2. USB cable plugged during active Wi-Fi session | Migration time & audio gap | Migration `< 2 s`, seamless | *Blocked on OnePlus 11 (`PARTIAL`)* | See `S5`: `dumpsys tethering` shows `rndis:true -> rndis:false` after `127 ms` (`adb_enabled=0`, `vgate0` VPN active); phone reverts to `mtp` (Charging) |
-| 3. USB cable unplugged mid-session | Fallback time to Wi-Fi & audio gap | Fallback `<= 5 s` (4 s ping-idle / `NetworkChange`) | *Blocked with USB tether (`PARTIAL`)*; **PC Wi-Fi off -> on**: `544 ms` reconnect (`13.14 s` total) | PC `NetworkChange` interrupted 4 s backoff immediately and reconnected via `last-known` in `544 ms` |
-| 4. Phone moved to another Wi-Fi network | Reconnection time & mDNS re-registration | Reconnect `<= 6 s` | **Phone Wi-Fi off -> on**: `4.5 s` `ping_timeout` detection; `2143 ms` reconnect once Wi-Fi up (`16.25 s` total off+on) | RTT steady `p50=11–15 ms`, `p95=22–53 ms` across reconnect |
+| 1. PC booted / Agent started while phone already running | Time to connect (`usb-tether` / `last-known` / `mdns`) | `<= 3–5 s` | **USB (`usb-tether`): `90 ms` (`0.09 s`)**; **Cold Wi-Fi (`mdns`): `2673 ms` (`2.67 s`)** | USB via `Ethernet 2` (`10.245.127.5:47800`); Cold Wi-Fi with `phoneHost=<unset>` and `lastKnown=<unset>` (`192.168.0.104:47800`, `deviceId=d8c942cd-60ee-4ebe-ba9d-cf203585680e`) |
+| 2. USB cable plugged during active Wi-Fi session (`PhoneAudio` streaming) | Migration time & audio gap | Migration `< 2 s`, seamless | **Migration: `62 ms`** (`141 ms` from `NetworkAddressChanged`); **Audio gap: `0 ms` (`0` underruns)** | `PhoneAudioFeature` migrated seamlessly without `stopAll()`; `underruns=140` unchanged, `0` `audio gap detected` logs; RTT dropped from Wi-Fi `p50=93–102 ms / p95=201–259 ms` to USB **`p50=7.91–8.32 ms / p95=14.49–15.78 ms`** |
+| 3. USB cable unplugged mid-session (`PhoneAudio` streaming) | Fallback time to Wi-Fi & audio gap | Fallback `<= 5 s` (4 s ping-idle / `NetworkChange`) | **USB unplug -> Wi-Fi (`mdns`): `14.91 s` (`14913 ms`)** (audio gap `~18.4 s` incl. `MediaProjection` re-consent); **PC Wi-Fi off -> on: `544 ms`** | Socket aborted immediately on `Ethernet 2` removal; two 5 s cycles probed stale `lastKnown=10.245.127.5` before `mdns` reconnected (`2636 ms`) and auto-resumed `phoneAudio` |
+| 4. Phone moved to another Wi-Fi network | Reconnection time & mDNS re-registration | Reconnect `<= 6 s` | **Phone Wi-Fi off -> on: `4.5 s` `ping_timeout` + `2143 ms` reconnect** (`16.25 s` total off+on) | Steady RTT `p50=11–15 ms`, `p95=22–53 ms` across reconnect |
+
+- **Routing & Hardware Notes (Real Devices):**
+  - Windows automatic metric assigns `Ethernet 2` (`Remote NDIS based Internet Sharing Device`) a lower metric than `Wi-Fi` (`40`), causing Windows to route internet traffic through the phone unless raised (`Set-NetIPInterface -InterfaceAlias "Ethernet 2" -AddressFamily IPv4 -InterfaceMetric 500` and `-AddressFamily IPv6 -InterfaceMetric 500`).
+  - One laptop USB port caused OxygenOS 16 to drop RNDIS after `127 ms` and revert to Charging; switching to another USB port made RNDIS stable across plug/unplug cycles.
