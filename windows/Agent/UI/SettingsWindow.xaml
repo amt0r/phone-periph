@@ -1,0 +1,404 @@
+<ui:FluentWindow x:Class="PhonePeriph.Agent.UI.SettingsWindow"
+                 xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                 xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                 xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+                 Title="Settings — PhonePeriph"
+                 Icon="pack://application:,,,/PhonePeriph.Agent;component/Assets/PhonePeriph.ico"
+                 Width="720"
+                 Height="610"
+                 MinWidth="600"
+                 MinHeight="480"
+                 WindowStartupLocation="CenterScreen"
+                 ExtendsContentIntoTitleBar="True"
+                 WindowBackdropType="Mica">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <ui:TitleBar Grid.Row="0" Title="Settings &amp; Logs" />
+
+        <TabControl Grid.Row="1" Margin="16,4,16,16">
+            <!-- TAB 1: GENERAL -->
+            <TabItem Header="General">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="4,12,4,4">
+                    <StackPanel>
+                        <ui:Card Padding="16" Margin="0,0,0,12">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                    <TextBlock Text="Start with Windows" FontSize="14.5" FontWeight="SemiBold" />
+                                    <TextBlock Text="Launch PhonePeriph silently in the system tray when you sign in"
+                                               FontSize="12"
+                                               Opacity="0.72"
+                                               Margin="0,2,0,0" />
+                                </StackPanel>
+                                <ui:ToggleSwitch x:Name="AutostartToggle"
+                                                 Grid.Column="1"
+                                                 Checked="AutostartToggle_Changed"
+                                                 Unchecked="AutostartToggle_Changed" />
+                            </Grid>
+                        </ui:Card>
+
+                        <ui:Card Padding="16" Margin="0,0,0,12">
+                            <StackPanel>
+                                <TextBlock Text="Device &amp; Pairing" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,10" />
+                                <TextBlock x:Name="DeviceInfoText"
+                                           Text="Loading..."
+                                           FontSize="13"
+                                           Opacity="0.85"
+                                           Margin="0,0,0,12" />
+                                <StackPanel Orientation="Horizontal">
+                                    <ui:Button Content="Show Pairing QR Code"
+                                               Icon="{ui:SymbolIcon QrCode24}"
+                                               Appearance="Primary"
+                                               Margin="0,0,10,0"
+                                               Click="ShowQrButton_Click" />
+                                    <ui:Button Content="Regenerate Secret"
+                                               Appearance="Secondary"
+                                               Click="RegenerateSecretButton_Click" />
+                                </StackPanel>
+                            </StackPanel>
+                        </ui:Card>
+
+                        <ui:Card Padding="16">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                    <TextBlock Text="Configuration Folder" FontSize="14.5" FontWeight="SemiBold" />
+                                    <TextBlock x:Name="ConfigPathText"
+                                               FontSize="12"
+                                               Opacity="0.72"
+                                               TextTrimming="CharacterEllipsis"
+                                               Margin="0,2,0,0" />
+                                </StackPanel>
+                                <ui:Button Grid.Column="1"
+                                           Content="Open Folder"
+                                           Click="OpenConfigFolderButton_Click" />
+                            </Grid>
+                        </ui:Card>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+
+            <!-- TAB 2: AUDIO & QUALITY -->
+            <TabItem Header="Audio &amp; Quality">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="4,12,4,4">
+                    <StackPanel>
+                        <ui:Card Padding="16" Margin="0,0,0,12">
+                            <StackPanel>
+                                <TextBlock Text="Quality &amp; Latency Presets (Synced with Phone)"
+                                           FontSize="15"
+                                           FontWeight="SemiBold"
+                                           Margin="0,0,0,10" />
+                                <WrapPanel>
+                                    <ui:Button Content="Low Latency" Margin="0,0,8,6" Click="LowLatencyPreset_Click" />
+                                    <ui:Button Content="Balanced (Default)" Margin="0,0,8,6" Click="BalancedPreset_Click" />
+                                    <ui:Button Content="High Quality" Margin="0,0,8,6" Click="HighQualityPreset_Click" />
+                                    <ui:Button Content="Lossless PCM16" Margin="0,0,0,6" Click="LosslessPreset_Click" />
+                                </WrapPanel>
+                            </StackPanel>
+                        </ui:Card>
+
+                        <ui:Card Padding="16" Margin="0,0,0,12">
+                            <StackPanel>
+                                <TextBlock Text="Microphone &amp; Virtual Cable" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,12" />
+
+                                <Grid Margin="0,0,0,10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="180" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="Phone Mic Source" VerticalAlignment="Center" />
+                                    <ComboBox x:Name="MicSourceCombo" Grid.Column="1" SelectionChanged="MicSourceCombo_SelectionChanged">
+                                        <ComboBoxItem Content="MIC" />
+                                        <ComboBoxItem Content="VOICE_COMMUNICATION" />
+                                    </ComboBox>
+                                </Grid>
+
+                                <Grid Margin="0,0,0,12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="180" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="56" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="Phone Mic Gain" VerticalAlignment="Center" />
+                                    <Slider x:Name="MicGainSlider"
+                                            Grid.Column="1"
+                                            Minimum="0.1"
+                                            Maximum="3.5"
+                                            TickFrequency="0.1"
+                                            IsSnapToTickEnabled="True"
+                                            ValueChanged="MicGainSlider_ValueChanged" />
+                                    <TextBlock x:Name="MicGainValueText"
+                                               Grid.Column="2"
+                                               HorizontalAlignment="Right"
+                                               VerticalAlignment="Center"
+                                               FontWeight="SemiBold" />
+                                </Grid>
+
+                                <Separator Margin="0,4,0,12" />
+
+                                <Grid Margin="0,0,0,10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="Record Mic to WAV File instead of VB-Cable" FontWeight="SemiBold" />
+                                        <TextBlock x:Name="VbCableStatusText" FontSize="12" Opacity="0.72" Margin="0,2,0,0" />
+                                    </StackPanel>
+                                    <ui:ToggleSwitch x:Name="UseWavSinkToggle"
+                                                     Grid.Column="1"
+                                                     Checked="UseWavSinkToggle_Changed"
+                                                     Unchecked="UseWavSinkToggle_Changed" />
+                                </Grid>
+
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="180" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="Virtual Mic Playback Name" VerticalAlignment="Center" />
+                                    <ui:TextBox x:Name="VirtualMicNameBox" Grid.Column="1" Margin="0,0,8,0" />
+                                    <ui:Button Grid.Column="2" Content="Save" Click="SaveVirtualMicName_Click" />
+                                </Grid>
+                            </StackPanel>
+                        </ui:Card>
+
+                        <ui:Card Padding="16" Margin="0,0,0,12">
+                            <StackPanel>
+                                <TextBlock Text="Air Mouse" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,12" />
+
+                                <Grid Margin="0,0,0,10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="180" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="56" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="Sensitivity" VerticalAlignment="Center" />
+                                    <Slider x:Name="MouseSensSlider"
+                                            Grid.Column="1"
+                                            Minimum="0.1"
+                                            Maximum="6.0"
+                                            TickFrequency="0.1"
+                                            IsSnapToTickEnabled="True"
+                                            ValueChanged="MouseSensSlider_ValueChanged" />
+                                    <TextBlock x:Name="MouseSensValueText" Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center" FontWeight="SemiBold" />
+                                </Grid>
+
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="180" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="56" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="Deadzone" VerticalAlignment="Center" />
+                                    <Slider x:Name="MouseDeadzoneSlider"
+                                            Grid.Column="1"
+                                            Minimum="0.0"
+                                            Maximum="0.3"
+                                            TickFrequency="0.01"
+                                            IsSnapToTickEnabled="True"
+                                            ValueChanged="MouseDeadzoneSlider_ValueChanged" />
+                                    <TextBlock x:Name="MouseDeadzoneValueText" Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center" FontWeight="SemiBold" />
+                                </Grid>
+                            </StackPanel>
+                        </ui:Card>
+
+                        <Expander Header="Advanced Audio &amp; Network Parameters">
+                            <ui:Card Padding="16" Margin="0,8,0,0">
+                                <StackPanel>
+                                    <Grid Margin="0,0,0,10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="180" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="Audio Codec" VerticalAlignment="Center" />
+                                        <ComboBox x:Name="CodecCombo" Grid.Column="1" SelectionChanged="CodecCombo_SelectionChanged">
+                                            <ComboBoxItem Content="opus" />
+                                            <ComboBoxItem Content="pcm16" />
+                                        </ComboBox>
+                                    </Grid>
+
+                                    <Grid Margin="0,0,0,10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="180" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="Frame Duration" VerticalAlignment="Center" />
+                                        <ComboBox x:Name="FrameDurationCombo" Grid.Column="1" SelectionChanged="FrameDurationCombo_SelectionChanged">
+                                            <ComboBoxItem Content="10 ms" Tag="10" />
+                                            <ComboBoxItem Content="20 ms" Tag="20" />
+                                            <ComboBoxItem Content="40 ms" Tag="40" />
+                                        </ComboBox>
+                                    </Grid>
+
+                                    <Grid Margin="0,0,0,10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="180" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="Media Transport" VerticalAlignment="Center" />
+                                        <ComboBox x:Name="MediaTransportCombo" Grid.Column="1" SelectionChanged="MediaTransportCombo_SelectionChanged">
+                                            <ComboBoxItem Content="UDP (Encrypted)" />
+                                            <ComboBoxItem Content="TCP (Reliable TLS)" />
+                                        </ComboBox>
+                                    </Grid>
+
+                                    <Grid Margin="0,0,0,10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="180" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="Mic Bitrate (kbps)" VerticalAlignment="Center" />
+                                        <ComboBox x:Name="MicBitrateCombo" Grid.Column="1" SelectionChanged="MicBitrateCombo_SelectionChanged" />
+                                    </Grid>
+
+                                    <Grid Margin="0,0,0,10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="180" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="Stereo Audio Bitrate (kbps)" VerticalAlignment="Center" />
+                                        <ComboBox x:Name="AudioBitrateCombo" Grid.Column="1" SelectionChanged="AudioBitrateCombo_SelectionChanged" />
+                                    </Grid>
+
+                                    <Grid Margin="0,0,0,10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="180" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="64" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="Jitter Buffer Target" VerticalAlignment="Center" />
+                                        <Slider x:Name="JitterTargetSlider"
+                                                Grid.Column="1"
+                                                Minimum="20"
+                                                Maximum="160"
+                                                TickFrequency="10"
+                                                IsSnapToTickEnabled="True"
+                                                ValueChanged="JitterTargetSlider_ValueChanged" />
+                                        <TextBlock x:Name="JitterTargetValueText" Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                    </Grid>
+
+                                    <Grid Margin="0,0,0,10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="180" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="48" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="Opus Complexity" VerticalAlignment="Center" />
+                                        <Slider x:Name="OpusComplexitySlider"
+                                                Grid.Column="1"
+                                                Minimum="0"
+                                                Maximum="10"
+                                                TickFrequency="1"
+                                                IsSnapToTickEnabled="True"
+                                                ValueChanged="OpusComplexitySlider_ValueChanged" />
+                                        <TextBlock x:Name="OpusComplexityValueText" Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                    </Grid>
+
+                                    <Grid Margin="0,0,0,10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="Opus In-Band FEC" VerticalAlignment="Center" />
+                                        <ui:ToggleSwitch x:Name="OpusFecToggle"
+                                                         Grid.Column="1"
+                                                         Checked="OpusFecToggle_Changed"
+                                                         Unchecked="OpusFecToggle_Changed" />
+                                    </Grid>
+
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="180" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="Mouse Poll Interval" VerticalAlignment="Center" />
+                                        <ComboBox x:Name="MousePollCombo" Grid.Column="1" SelectionChanged="MousePollCombo_SelectionChanged">
+                                            <ComboBoxItem Content="4 ms" Tag="4" />
+                                            <ComboBoxItem Content="8 ms" Tag="8" />
+                                            <ComboBoxItem Content="16 ms" Tag="16" />
+                                        </ComboBox>
+                                    </Grid>
+                                </StackPanel>
+                            </ui:Card>
+                        </Expander>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+
+            <!-- TAB 3: DIAGNOSTICS & LOGS -->
+            <TabItem Header="Diagnostics &amp; Logs">
+                <Grid Margin="4,10,4,4">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <ui:Card Grid.Row="0" Padding="12" Margin="0,0,0,10">
+                        <StackPanel>
+                            <TextBlock x:Name="TelemetrySummaryText"
+                                       FontFamily="Consolas"
+                                       FontSize="11.5"
+                                       TextWrapping="Wrap"
+                                       Text="Loading diagnostics..." />
+                            <TextBlock Text="Ports: TCP 47801 (TLS), UDP 47802 (Media), Private firewall profile."
+                                       FontSize="11"
+                                       Opacity="0.68"
+                                       Margin="0,4,0,0" />
+                        </StackPanel>
+                    </ui:Card>
+
+                    <Grid Grid.Row="1" Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <ui:TextBox x:Name="LogSearchBox"
+                                    Grid.Column="0"
+                                    PlaceholderText="Filter logs..."
+                                    Margin="0,0,8,0"
+                                    TextChanged="LogSearchBox_TextChanged" />
+                        <CheckBox x:Name="AutoScrollCheckBox"
+                                  Grid.Column="1"
+                                  Content="Auto-scroll"
+                                  IsChecked="True"
+                                  VerticalAlignment="Center"
+                                  Margin="0,0,10,0" />
+                        <ui:Button Grid.Column="2"
+                                   Content="Copy Logs"
+                                   Margin="0,0,8,0"
+                                   Click="CopyLogsButton_Click" />
+                        <ui:Button Grid.Column="3"
+                                   Content="Logs Folder"
+                                   Click="OpenLogsFolderButton_Click" />
+                    </Grid>
+
+                    <TextBox x:Name="LogBox"
+                             Grid.Row="2"
+                             IsReadOnly="True"
+                             VerticalScrollBarVisibility="Auto"
+                             HorizontalScrollBarVisibility="Auto"
+                             FontFamily="Consolas"
+                             FontSize="11.5"
+                             AcceptsReturn="True"
+                             TextWrapping="NoWrap" />
+                </Grid>
+            </TabItem>
+        </TabControl>
+    </Grid>
+</ui:FluentWindow>

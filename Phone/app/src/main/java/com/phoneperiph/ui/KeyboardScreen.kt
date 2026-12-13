@@ -1,7 +1,7 @@
 package com.phoneperiph.ui
 
 import android.content.Context
-import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
@@ -21,9 +21,20 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -31,11 +42,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -48,17 +59,15 @@ import com.phoneperiph.feature.KeyboardModifier
 import com.phoneperiph.feature.KeyboardTxStats
 import com.phoneperiph.feature.ModifierState
 import com.phoneperiph.feature.WindowsVirtualKeys
-import com.phoneperiph.feature.formatFeatureStateShort
-import java.util.Locale
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun KeyboardScreen(
+    connected: Boolean,
     localState: FeatureState,
     remoteState: FeatureState,
-    startLatencyMs: Double?,
-    rttMs: Double?,
     modifiers: ModifierState,
-    txStats: KeyboardTxStats,
+    @Suppress("UNUSED_PARAMETER") txStats: KeyboardTxStats,
     onScreenStart: () -> Unit,
     onScreenStop: () -> Unit,
     onBack: () -> Unit,
@@ -133,139 +142,141 @@ fun KeyboardScreen(
 
     BackHandler(onBack = handleBack)
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        // Header
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            OutlinedButton(
-                onClick = handleBack,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-            ) {
-                Text("Back", fontSize = 12.sp)
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Keyboard", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                val latStr = startLatencyMs?.let { String.format(Locale.US, "start=%.0fms", it) } ?: "start=--"
-                val rttStr = rttMs?.let { String.format(Locale.US, "rtt=%.0fms", it) } ?: "rtt=--"
-                Text(
-                    text = "L:${formatFeatureStateShort(localState)} | R:${formatFeatureStateShort(remoteState)} | $latStr | $rttStr | tx=${txStats.sentEvents}",
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 10.sp,
-                    lineHeight = 12.sp
-                )
-            }
-            OutlinedButton(
-                onClick = { editTextRef[0]?.clearLocalBuffer() },
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-            ) {
-                Text("Clear", fontSize = 11.sp)
-            }
-        }
+    val status = FeatureStatusMapper.resolveInputControlStatus(connected, localState, remoteState)
+    val textColorArgb = MaterialTheme.colorScheme.onSurface.toArgb()
+    val hintColorArgb = MaterialTheme.colorScheme.onSurfaceVariant.toArgb()
+    val bgColorArgb = MaterialTheme.colorScheme.surfaceContainerLow.toArgb()
+    val strokeColorArgb = MaterialTheme.colorScheme.outlineVariant.toArgb()
 
-        // Sticky modifier toggles combined with next key
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            for (mod in KeyboardModifier.entries) {
-                val active = modifiers.isActive(mod)
-                if (active) {
-                    Button(
-                        onClick = { onToggleModifier(mod) },
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(36.dp)
+    Scaffold(
+        modifier = modifier,
+        topBar = {
+            TopAppBar(
+                title = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text("${mod.label}+", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text("Keyboard", fontWeight = FontWeight.SemiBold)
+                        StatusPill(text = status.badgeText, tone = status.tone)
                     }
-                } else {
-                    OutlinedButton(
-                        onClick = { onToggleModifier(mod) },
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(36.dp)
-                    ) {
-                        Text("${mod.label}+", fontSize = 12.sp)
+                },
+                navigationIcon = {
+                    IconButton(onClick = handleBack) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "Back",
+                        )
                     }
-                }
-            }
+                },
+                actions = {
+                    IconButton(onClick = { editTextRef[0]?.clearLocalBuffer() }) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteSweep,
+                            contentDescription = "Clear buffer",
+                        )
+                    }
+                },
+            )
         }
-
-        // Direct standalone modifier key taps (e.g. Win for Start menu, or Alt+ + Shift)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            for (mod in KeyboardModifier.entries) {
-                SpecialKeyButton(
-                    label = mod.label,
-                    vk = mod.vk,
-                    onSpecialKey = onSpecialKey,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-        }
-
-        // Special keys Row 1
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            SpecialKeyButton("Esc", WindowsVirtualKeys.VK_ESCAPE, onSpecialKey, Modifier.weight(1f))
-            SpecialKeyButton("Tab", WindowsVirtualKeys.VK_TAB, onSpecialKey, Modifier.weight(1f))
-            SpecialKeyButton("Enter", WindowsVirtualKeys.VK_RETURN, onSpecialKey, Modifier.weight(1f))
-            SpecialKeyButton("Bksp", WindowsVirtualKeys.VK_BACK, onSpecialKey, Modifier.weight(1f))
-            SpecialKeyButton("Del", WindowsVirtualKeys.VK_DELETE, onSpecialKey, Modifier.weight(1f))
-        }
-
-        // Special keys Row 2 (Arrows)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            SpecialKeyButton("←", WindowsVirtualKeys.VK_LEFT, onSpecialKey, Modifier.weight(1f))
-            SpecialKeyButton("↑", WindowsVirtualKeys.VK_UP, onSpecialKey, Modifier.weight(1f))
-            SpecialKeyButton("↓", WindowsVirtualKeys.VK_DOWN, onSpecialKey, Modifier.weight(1f))
-            SpecialKeyButton("→", WindowsVirtualKeys.VK_RIGHT, onSpecialKey, Modifier.weight(1f))
-        }
-
-        // Live EditText sending diffs + capturing Backspace/Enter on empty input
-        AndroidView(
+    ) { innerPadding ->
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
-            factory = { ctx ->
-                RemoteInputEditText(ctx).apply {
-                    editTextRef[0] = this
-                    onDiffCallback = { prev, next -> currentTextDiff(prev, next) }
-                    onEmptyBackspaceCallback = { count -> currentEmptyBackspace(count) }
-                    onEnterKeyCallback = { currentSpecialKey(WindowsVirtualKeys.VK_RETURN) }
-                    requestFocus()
-                }
-            },
-            update = { view ->
-                editTextRef[0] = view
-                view.onDiffCallback = { prev, next -> currentTextDiff(prev, next) }
-                view.onEmptyBackspaceCallback = { count -> currentEmptyBackspace(count) }
-                view.onEnterKeyCallback = { currentSpecialKey(WindowsVirtualKeys.VK_RETURN) }
-            },
-            onRelease = { view ->
-                hideIme()
-                if (editTextRef[0] === view) {
-                    editTextRef[0] = null
+                .fillMaxSize()
+                .padding(innerPadding)
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Sticky modifier toggles combined with next key
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                for (mod in KeyboardModifier.entries) {
+                    val active = modifiers.isActive(mod)
+                    FilterChip(
+                        selected = active,
+                        onClick = { onToggleModifier(mod) },
+                        label = {
+                            Text(
+                                text = "${mod.label}+",
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            )
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
                 }
             }
-        )
+
+            // Direct standalone modifier key taps
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                for (mod in KeyboardModifier.entries) {
+                    SpecialKeyButton(
+                        label = mod.label,
+                        vk = mod.vk,
+                        onSpecialKey = onSpecialKey,
+                        tonal = false,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            // Special keys Row 1
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                SpecialKeyButton("Esc", WindowsVirtualKeys.VK_ESCAPE, onSpecialKey, tonal = true, modifier = Modifier.weight(1f))
+                SpecialKeyButton("Tab", WindowsVirtualKeys.VK_TAB, onSpecialKey, tonal = true, modifier = Modifier.weight(1f))
+                SpecialKeyButton("Enter", WindowsVirtualKeys.VK_RETURN, onSpecialKey, tonal = true, modifier = Modifier.weight(1f))
+                SpecialKeyButton("Bksp", WindowsVirtualKeys.VK_BACK, onSpecialKey, tonal = true, modifier = Modifier.weight(1f))
+                SpecialKeyButton("Del", WindowsVirtualKeys.VK_DELETE, onSpecialKey, tonal = true, modifier = Modifier.weight(1f))
+            }
+
+            // Special keys Row 2 (Arrows)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SpecialKeyButton("←", WindowsVirtualKeys.VK_LEFT, onSpecialKey, tonal = false, modifier = Modifier.weight(1f))
+                SpecialKeyButton("↑", WindowsVirtualKeys.VK_UP, onSpecialKey, tonal = false, modifier = Modifier.weight(1f))
+                SpecialKeyButton("↓", WindowsVirtualKeys.VK_DOWN, onSpecialKey, tonal = false, modifier = Modifier.weight(1f))
+                SpecialKeyButton("→", WindowsVirtualKeys.VK_RIGHT, onSpecialKey, tonal = false, modifier = Modifier.weight(1f))
+            }
+
+            // Live EditText sending diffs + capturing Backspace/Enter on empty input
+            AndroidView(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                factory = { ctx ->
+                    RemoteInputEditText(ctx).apply {
+                        editTextRef[0] = this
+                        applyThemeColors(textColorArgb, hintColorArgb, bgColorArgb, strokeColorArgb)
+                        onDiffCallback = { prev, next -> currentTextDiff(prev, next) }
+                        onEmptyBackspaceCallback = { count -> currentEmptyBackspace(count) }
+                        onEnterKeyCallback = { currentSpecialKey(WindowsVirtualKeys.VK_RETURN) }
+                        requestFocus()
+                    }
+                },
+                update = { view ->
+                    editTextRef[0] = view
+                    view.applyThemeColors(textColorArgb, hintColorArgb, bgColorArgb, strokeColorArgb)
+                    view.onDiffCallback = { prev, next -> currentTextDiff(prev, next) }
+                    view.onEmptyBackspaceCallback = { count -> currentEmptyBackspace(count) }
+                    view.onEnterKeyCallback = { currentSpecialKey(WindowsVirtualKeys.VK_RETURN) }
+                },
+                onRelease = { view ->
+                    hideIme()
+                    if (editTextRef[0] === view) {
+                        editTextRef[0] = null
+                    }
+                }
+            )
+        }
     }
 }
 
@@ -274,14 +285,27 @@ private fun SpecialKeyButton(
     label: String,
     vk: Int,
     onSpecialKey: (Int) -> Unit,
+    tonal: Boolean,
     modifier: Modifier = Modifier
 ) {
-    OutlinedButton(
-        onClick = { onSpecialKey(vk) },
-        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
-        modifier = modifier.height(40.dp)
-    ) {
-        Text(label, fontSize = 12.sp)
+    if (tonal) {
+        FilledTonalButton(
+            onClick = { onSpecialKey(vk) },
+            shape = RoundedCornerShape(14.dp),
+            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+            modifier = modifier.height(42.dp)
+        ) {
+            Text(label, fontSize = 12.sp, maxLines = 1)
+        }
+    } else {
+        OutlinedButton(
+            onClick = { onSpecialKey(vk) },
+            shape = RoundedCornerShape(14.dp),
+            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+            modifier = modifier.height(42.dp)
+        ) {
+            Text(label, fontSize = 12.sp, maxLines = 1)
+        }
     }
 }
 
@@ -297,9 +321,10 @@ private class RemoteInputEditText(context: Context) : EditText(context) {
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
         imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI
         gravity = Gravity.TOP or Gravity.START
-        hint = "Type here (live diff -> PC; emoji & shortcuts supported)"
-        setPadding(24, 24, 24, 24)
-        setBackgroundColor(Color.argb(24, 128, 128, 128))
+        hint = "Tap here and type to send text, emoji, or shortcuts to your PC"
+        textSize = 15f
+        val pad = (16 * resources.displayMetrics.density).toInt()
+        setPadding(pad, pad, pad, pad)
         setSingleLine(false)
         isFocusableInTouchMode = true
 
@@ -334,6 +359,17 @@ private class RemoteInputEditText(context: Context) : EditText(context) {
                 lastText = next
             }
         })
+    }
+
+    fun applyThemeColors(textColor: Int, hintColor: Int, bgColor: Int, strokeColor: Int) {
+        setTextColor(textColor)
+        setHintTextColor(hintColor)
+        val density = resources.displayMetrics.density
+        background = GradientDrawable().apply {
+            setColor(bgColor)
+            cornerRadius = 20f * density
+            setStroke((1f * density).toInt().coerceAtLeast(1), strokeColor)
+        }
     }
 
     fun clearLocalBuffer() {

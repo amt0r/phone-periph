@@ -33,7 +33,8 @@ data class LocalAppConfig(
     val pinnedCertFingerprint: String = "",
     val pcDeviceId: String = "",
     val pcName: String = "",
-    val allowLegacyPlaintext: Boolean = false
+    val allowLegacyPlaintext: Boolean = false,
+    val onboardingCompleted: Boolean = false
 )
 
 @Singleton
@@ -260,6 +261,20 @@ class LinkConfigRepository @Inject constructor(
                 json = jsonFormat.encodeToString(parsed.copy(autoStartOnBoot = enabled))
             )
             logBuffer.i(TAG, "Updated autoStartOnBoot=$enabled")
+        }
+    }
+
+    suspend fun setOnboardingCompleted(completed: Boolean) {
+        val currentSettings = settingsStore.getSettings()
+        val parsed = runCatching {
+            jsonFormat.decodeFromString<LocalAppConfig>(currentSettings.json)
+        }.getOrDefault(LocalAppConfig())
+        if (parsed.onboardingCompleted != completed) {
+            settingsStore.saveSettings(
+                version = currentSettings.version + 1L,
+                json = jsonFormat.encodeToString(parsed.copy(onboardingCompleted = completed))
+            )
+            logBuffer.i(TAG, "Updated onboardingCompleted=$completed")
         }
     }
 

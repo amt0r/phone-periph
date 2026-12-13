@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
@@ -31,6 +32,7 @@ import com.phoneperiph.protocol.SettingsPreset
 import com.phoneperiph.service.LinkService
 import com.phoneperiph.service.LinkServiceStatus
 import com.phoneperiph.service.LinkServiceStatusHolder
+import com.phoneperiph.session.SessionState
 import com.phoneperiph.transport.LocalNetworkInterface
 import com.phoneperiph.transport.NetworkInterfaceEnumerator
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -49,6 +51,9 @@ data class PermissionSummary(
     val recordAudioGranted: Boolean = false,
     val postNotificationsGranted: Boolean = true,
     val overlayPermissionGranted: Boolean = false,
+    val ignoringBatteryOptimizations: Boolean = false,
+    val micPermissionRequestedBefore: Boolean = false,
+    val notifPermissionRequestedBefore: Boolean = false,
 )
 
 data class MainUiState(
@@ -64,7 +69,15 @@ data class MainUiState(
     val localInterfaces: List<LocalNetworkInterface> = emptyList(),
     val logLines: List<String> = emptyList(),
     val autoStartOnBoot: Boolean = false,
-)
+    val onboardingCompleted: Boolean = false,
+    val initialConfigLoaded: Boolean = false,
+) {
+    val isPaired: Boolean
+        get() = pairingConfig.pinnedCertFingerprint.isNotBlank()
+
+    val isConnected: Boolean
+        get() = serviceStatus.sessionState is SessionState.Authenticated
+}
 
 @HiltViewModel
 class MainViewModel @Inject constructor(
@@ -86,6 +99,9 @@ class MainViewModel @Inject constructor(
     private val hostInput = MutableStateFlow("")
     private val secretInput = MutableStateFlow("")
     private val pairingMessage = MutableStateFlow<String?>(null)
+    private val uiPrefs = appContext.getSharedPreferences(UI_PREFS_NAME, Context.MODE_PRIVATE)
+    private val onboardingCompletedInput = MutableStateFlow(uiPrefs.getBoolean(KEY_ONBOARDING_COMPLETED, false))
+    private val initialConfigLoaded = MutableStateFlow(false)
     private val permissionSummary = MutableStateFlow(readPermissions())
     private val localInterfaces = MutableStateFlow(NetworkInterfaceEnumerator.listUpIpv4Interfaces())
     private val autoStartOnBootInput = MutableStateFlow(LinkService.isAutoStartOnBootEnabled(appContext))
@@ -105,16 +121,22 @@ class MainViewModel @Inject constructor(
         localInterfaces,
         logBuffer.lines,
         autoStartOnBootInput,
+        onboardingCompletedInput,
+        initialConfigLoaded,
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val status = values[4] as LinkServiceStatus
         @Suppress("UNCHECKED_CAST")
         val fallbackIfaces = values[9] as List<LocalNetworkInterface>
+        val pairingCfg = values[2] as LocalAppConfig
+        val onboardingDone = (values[12] as Boolean) ||
+            pairingCfg.onboardingCompleted ||
+            pairingCfg.pinnedCertFingerprint.isNotBlank()
         @Suppress("UNCHECKED_CAST")
         MainUiState(
             host = values[0] as String,
             secret = values[1] as String,
-            pairingConfig = values[2] as LocalAppConfig,
+            pairingConfig = pairingCfg,
             pairingMessage = values[3] as String?,
             serviceStatus = status,
             featureStates = values[5] as Map<String, FeatureState>,
@@ -124,6 +146,8 @@ class MainViewModel @Inject constructor(
             localInterfaces = status.localInterfaces.ifEmpty { fallbackIfaces },
             logLines = values[10] as List<String>,
             autoStartOnBoot = values[11] as Boolean,
+            onboardingCompleted = onboardingDone,
+            initialConfigLoaded = values[13] as Boolean,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -133,6 +157,8 @@ class MainViewModel @Inject constructor(
             localInterfaces = localInterfaces.value,
             logLines = logBuffer.lines.value,
             autoStartOnBoot = autoStartOnBootInput.value,
+            onboardingCompleted = onboardingCompletedInput.value,
+            initialConfigLoaded = false,
         )
     )
 
@@ -141,10 +167,12 @@ class MainViewModel @Inject constructor(
             featureOrchestrator.initialize()
             val saved = repository.getDefaultDevice()
             val cfg = repository.getLocalAppConfig()
-            LinkService.savePairedFlag(
-                appContext,
-                !saved?.secret.isNullOrBlank() && cfg.pinnedCertFingerprint.isNotBlank()
-            )
+            val paired = !saved?.secret.isNullOrBlank() && cfg.pinnedCertFingerprint.isNotBlank()
+            LinkService.savePairedFlag(appContext, paired)
+            if (cfg.onboardingCompleted || paired) {
+                onboardingCompletedInput.value = true
+                uiPrefs.edit().putBoolean(KEY_ONBOARDING_COMPLETED, true).apply()
+            }
             if (saved != null) {
                 hostInput.value = saved.lastEndpoint.orEmpty()
                 secretInput.value = saved.secret
@@ -156,6 +184,7 @@ class MainViewModel @Inject constructor(
                 logBuffer.i(TAG, "No saved PairedDevice in Room yet")
             }
             refreshPermissions(logResult = true)
+            initialConfigLoaded.value = true
         }
     }
 
@@ -183,9 +212,12 @@ class MainViewModel @Inject constructor(
             persistJob?.cancel()
             repository.savePairingPayload(payload)
             LinkService.savePairedFlag(appContext, true)
+            onboardingCompletedInput.value = true
+            uiPrefs.edit().putBoolean(KEY_ONBOARDING_COMPLETED, true).apply()
+            repository.setOnboardingCompleted(true)
             hostInput.value = payload.host
             secretInput.value = payload.secretBase64
-            pairingMessage.value = "Paired with ${payload.deviceName} (pin=${payload.normalizedFingerprint.take(12)})"
+            pairingMessage.value = "Paired with ${payload.deviceName}"
             logBuffer.i(
                 TAG,
                 "QR pairing applied: pc='${payload.deviceName}' hosts=${payload.allCandidateHosts}:${payload.port} " +
@@ -246,6 +278,16 @@ class MainViewModel @Inject constructor(
         results.forEach { (perm, granted) ->
             logBuffer.i(TAG, "Permission result: $perm -> granted=$granted")
         }
+        val editor = uiPrefs.edit()
+        if (Manifest.permission.RECORD_AUDIO in results) {
+            editor.putBoolean(KEY_PERM_REQ_MIC, true)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            Manifest.permission.POST_NOTIFICATIONS in results
+        ) {
+            editor.putBoolean(KEY_PERM_REQ_NOTIF, true)
+        }
+        editor.apply()
         refreshPermissions(logResult = false)
         if (results[Manifest.permission.RECORD_AUDIO] == true || readPermissions().recordAudioGranted) {
             viewModelScope.launch {
@@ -253,6 +295,20 @@ class MainViewModel @Inject constructor(
             }
         }
     }
+
+    fun completeOnboarding() {
+        onboardingCompletedInput.value = true
+        uiPrefs.edit().putBoolean(KEY_ONBOARDING_COMPLETED, true).apply()
+        viewModelScope.launch {
+            repository.setOnboardingCompleted(true)
+        }
+    }
+
+    fun clearPairingMessage() {
+        pairingMessage.value = null
+    }
+
+    fun getFormattedLogsText(): String = logBuffer.lines.value.joinToString("\n")
 
     fun startService() {
         viewModelScope.launch {
@@ -517,14 +573,23 @@ class MainViewModel @Inject constructor(
             true
         }
         val overlay = Settings.canDrawOverlays(appContext)
+        val batteryOptIgnored = appContext.getSystemService(PowerManager::class.java)
+            ?.isIgnoringBatteryOptimizations(appContext.packageName) ?: false
         return PermissionSummary(
             recordAudioGranted = mic,
             postNotificationsGranted = notif,
             overlayPermissionGranted = overlay,
+            ignoringBatteryOptimizations = batteryOptIgnored,
+            micPermissionRequestedBefore = uiPrefs.getBoolean(KEY_PERM_REQ_MIC, false),
+            notifPermissionRequestedBefore = uiPrefs.getBoolean(KEY_PERM_REQ_NOTIF, false),
         )
     }
 
     companion object {
         private const val TAG = "UI"
+        private const val UI_PREFS_NAME = "phoneperiph_ui_prefs"
+        private const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
+        private const val KEY_PERM_REQ_MIC = "perm_requested_mic"
+        private const val KEY_PERM_REQ_NOTIF = "perm_requested_notif"
     }
 }

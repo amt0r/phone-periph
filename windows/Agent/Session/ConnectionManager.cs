@@ -729,9 +729,8 @@ public sealed class ConnectionManager
                     newSession.State.PeerName ?? "Phone");
             }
 
-            await SaveLastKnownSafelyAsync(newEndpoint, newSession.State.PeerDeviceId, ct).ConfigureAwait(false);
-
             string peerName = newSession.State.PeerName ?? "Phone";
+            await SaveLastKnownSafelyAsync(newEndpoint, newSession.State.PeerDeviceId, peerName, ct).ConfigureAwait(false);
             string label = $"{newEndpoint.ResolverId ?? "tls"} ({newEndpoint.Host})";
             AttachStatusTracking(newSession, newEndpoint, peerName, $"Connected via {label}");
             SetStatus(
@@ -985,7 +984,7 @@ public sealed class ConnectionManager
                     lastDisconnectTicks = null;
                 }
 
-                await SaveLastKnownSafelyAsync(currentEndpoint, currentSession.State.PeerDeviceId, ct).ConfigureAwait(false);
+                await SaveLastKnownSafelyAsync(currentEndpoint, currentSession.State.PeerDeviceId, peerName, ct).ConfigureAwait(false);
                 if (_orchestrator is not null)
                 {
                     await _orchestrator.OnSessionConnectedAsync(currentSession, ct).ConfigureAwait(false);
@@ -1055,7 +1054,7 @@ public sealed class ConnectionManager
                     currentEndpoint = newEndpoint;
                     currentSession = newSession;
 
-                    await SaveLastKnownSafelyAsync(newEndpoint, newSession.State.PeerDeviceId, ct).ConfigureAwait(false);
+                    await SaveLastKnownSafelyAsync(newEndpoint, newSession.State.PeerDeviceId, newSession.State.PeerName, ct).ConfigureAwait(false);
 
                     try
                     {
@@ -1415,11 +1414,11 @@ public sealed class ConnectionManager
     private Task ResumeStreamingFeaturesAsync(IReadOnlyList<string> features, CancellationToken ct) =>
         Task.CompletedTask;
 
-    private async Task SaveLastKnownSafelyAsync(Endpoint endpoint, string? peerDeviceId, CancellationToken ct)
+    private async Task SaveLastKnownSafelyAsync(Endpoint endpoint, string? peerDeviceId, string? peerName, CancellationToken ct)
     {
         try
         {
-            await _configStore.SaveLastKnownEndpointAsync(endpoint.Host, endpoint.Port, peerDeviceId, ct)
+            await _configStore.SaveLastKnownEndpointAsync(endpoint.Host, endpoint.Port, peerDeviceId, peerName, ct)
                 .ConfigureAwait(false);
         }
         catch (Exception ex)

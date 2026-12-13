@@ -8,12 +8,12 @@ Use an Android phone as a PC peripheral over USB tethering or LAN Wi-Fi:
 4. air mouse (gyroscope) and 5. keyboard, phone -> PC
 Test devices: OnePlus 11 on Android 16 (compileSdk/targetSdk 36); Windows 11 PC.
 
-## This is an MVP / research spike
-Goal: PROVE what works on the real devices and MEASURE it. UI design is irrelevant: plain, ugly, functional. The main UI is a live log plus state view. Never polish.
+## Product Goal
+PhonePeriph is a full-featured consumer peripheral product: clean, intuitive, modern English UI on both Android (Material 3 with Dynamic Color) and Windows (Windows 11 Fluent Design + system tray), with clear pairing, permission guidance, per-feature live statuses, and advanced settings/diagnostics tucked cleanly into Settings.
 
 ## Hard constraints
-- Android: Kotlin, coroutines/Flow, Hilt, Room (KSP), Compose with default widgets. No ADB, no dependency on USB debugging, no root, no video/camera/screen capture.
-- Windows: C# .NET 8, WinForms tray app, NAudio. No kernel drivers. Virtual mic = VB-Cable installed manually by the user. Any future Windows installer/packaging stage MUST configure inbound Windows Defender Firewall rules (`TCP 47801`, `UDP 47802`, `Private` profile) during elevated install and remove them on uninstall (see `docs/DECISIONS.md` D42 & D45).
+- Android: Kotlin, coroutines/Flow, Hilt, Room (KSP), Jetpack Compose (Material 3 with Dynamic Color). No ADB, no dependency on USB debugging, no root, no video/camera/screen capture.
+- Windows: C# .NET 8, WPF + `WPF-UI` Fluent Design + WinForms system tray integration, NAudio. No kernel drivers. Virtual mic = VB-Cable installed manually by the user. Any future Windows installer/packaging stage MUST configure inbound Windows Defender Firewall rules (`TCP 47801`, `UDP 47802`, `Private` profile) during elevated install and remove them on uninstall (see `docs/DECISIONS.md` D42 & D45).
 - No cloud, no accounts, no analytics.
 - Library versions and Android/Windows API behavior MUST be checked against official docs and current releases (use web search), not memory. Record non-obvious findings in docs/DECISIONS.md with a link.
 

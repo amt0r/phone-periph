@@ -48,6 +48,12 @@ public sealed class AgentConfigModel
     [JsonPropertyName("lastKnownDeviceId")]
     public string LastKnownDeviceId { get; set; } = string.Empty;
 
+    [JsonPropertyName("hasPairedPhone")]
+    public bool HasPairedPhone { get; set; }
+
+    [JsonPropertyName("lastPairedDeviceName")]
+    public string LastPairedDeviceName { get; set; } = string.Empty;
+
     [JsonPropertyName("usbInterfacePatterns")]
     public List<string> UsbInterfacePatterns { get; set; } = ["RNDIS", "Remote NDIS", "Android", "USB Ethernet"];
 
@@ -106,6 +112,7 @@ public sealed class AgentConfigStore : ISettingsStore
 
     public event Action<SettingsSnapshot>? SettingsChanged;
     public event Action<SettingsDocument>? SharedSettingsChanged;
+    public event Action<AgentConfigModel>? ConfigChanged;
 
     public async Task<AgentConfigModel> LoadOrCreateAsync(CancellationToken ct = default)
     {
@@ -156,6 +163,12 @@ public sealed class AgentConfigStore : ISettingsStore
             config.PhoneHost ??= string.Empty;
             config.LastKnownHost ??= string.Empty;
             config.LastKnownDeviceId ??= string.Empty;
+            config.LastPairedDeviceName ??= string.Empty;
+            if (!config.HasPairedPhone && !string.IsNullOrWhiteSpace(config.LastKnownDeviceId))
+            {
+                config.HasPairedPhone = true;
+                createdOrUpdated = true;
+            }
             if (config.LastKnownPort <= 0)
             {
                 config.LastKnownPort = Transport.TcpTransport.DefaultPort;
@@ -256,18 +269,30 @@ public sealed class AgentConfigStore : ISettingsStore
         SettingsChanged?.Invoke(new SettingsSnapshot(normalized.Version, normalized.ContentDoc));
     }
 
-    public async Task SaveLastKnownEndpointAsync(string host, int port, string? deviceId, CancellationToken ct = default)
+    public async Task SaveLastKnownEndpointAsync(
+        string host,
+        int port,
+        string? deviceId,
+        string? peerName = null,
+        CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(host) || port <= 0) return;
 
+        AgentConfigModel? updatedSnapshot = null;
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             var config = _cached ?? new AgentConfigModel();
             string normalizedHost = host.Trim();
             string normalizedDeviceId = deviceId?.Trim() ?? string.Empty;
+            string normalizedPeerName = peerName?.Trim() ?? string.Empty;
 
-            if (string.Equals(config.LastKnownHost, normalizedHost, StringComparison.OrdinalIgnoreCase) &&
+            bool pairedChanged = !config.HasPairedPhone ||
+                (!string.IsNullOrEmpty(normalizedPeerName) &&
+                 !string.Equals(config.LastPairedDeviceName, normalizedPeerName, StringComparison.Ordinal));
+
+            if (!pairedChanged &&
+                string.Equals(config.LastKnownHost, normalizedHost, StringComparison.OrdinalIgnoreCase) &&
                 config.LastKnownPort == port &&
                 (string.IsNullOrEmpty(normalizedDeviceId) ||
                  string.Equals(config.LastKnownDeviceId, normalizedDeviceId, StringComparison.Ordinal)))
@@ -281,9 +306,15 @@ public sealed class AgentConfigStore : ISettingsStore
             {
                 config.LastKnownDeviceId = normalizedDeviceId;
             }
+            config.HasPairedPhone = true;
+            if (!string.IsNullOrEmpty(normalizedPeerName))
+            {
+                config.LastPairedDeviceName = normalizedPeerName;
+            }
 
             await WriteConfigInternalAsync(config, ct).ConfigureAwait(false);
             _cached = config;
+            updatedSnapshot = config;
             _logger.LogInformation("Saved last-known endpoint {Host}:{Port} (deviceId={DeviceId})",
                 config.LastKnownHost, config.LastKnownPort,
                 string.IsNullOrEmpty(config.LastKnownDeviceId) ? "<none>" : config.LastKnownDeviceId);
@@ -292,25 +323,77 @@ public sealed class AgentConfigStore : ISettingsStore
         {
             _gate.Release();
         }
+
+        if (updatedSnapshot is not null)
+        {
+            ConfigChanged?.Invoke(updatedSnapshot);
+        }
     }
 
-    public async Task<AgentConfigModel> RegenerateSecretAsync(CancellationToken ct = default)
+    public async Task SetVirtualMicSinkOptionsAsync(
+        bool useWavFileSink,
+        string virtualMicDeviceName,
+        CancellationToken ct = default)
     {
+        AgentConfigModel? updatedSnapshot = null;
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             var config = _cached ?? new AgentConfigModel();
-            config.Secret = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
-            FirstRunSecret = null;
+            string normalizedName = string.IsNullOrWhiteSpace(virtualMicDeviceName)
+                ? "CABLE Input"
+                : virtualMicDeviceName.Trim();
+            if (config.UseWavFileSink == useWavFileSink &&
+                string.Equals(config.VirtualMicDeviceName, normalizedName, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            config.UseWavFileSink = useWavFileSink;
+            config.VirtualMicDeviceName = normalizedName;
             await WriteConfigInternalAsync(config, ct).ConfigureAwait(false);
             _cached = config;
-            _logger.LogInformation("Regenerated 32-byte base64 pairing secret");
-            return config;
+            updatedSnapshot = config;
+            _logger.LogInformation(
+                "Updated virtual mic sink options: useWavFileSink={UseWav} device='{DeviceName}'",
+                useWavFileSink,
+                normalizedName);
         }
         finally
         {
             _gate.Release();
         }
+
+        if (updatedSnapshot is not null)
+        {
+            ConfigChanged?.Invoke(updatedSnapshot);
+        }
+    }
+
+    public async Task<AgentConfigModel> RegenerateSecretAsync(CancellationToken ct = default)
+    {
+        AgentConfigModel result;
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var config = _cached ?? new AgentConfigModel();
+            config.Secret = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+            config.HasPairedPhone = false;
+            config.LastPairedDeviceName = string.Empty;
+            config.LastKnownDeviceId = string.Empty;
+            FirstRunSecret = null;
+            await WriteConfigInternalAsync(config, ct).ConfigureAwait(false);
+            _cached = config;
+            result = config;
+            _logger.LogInformation("Regenerated 32-byte base64 pairing secret");
+        }
+        finally
+        {
+            _gate.Release();
+        }
+
+        ConfigChanged?.Invoke(result);
+        return result;
     }
 
     private async Task WriteConfigInternalAsync(AgentConfigModel config, CancellationToken ct)

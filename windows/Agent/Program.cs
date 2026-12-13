@@ -27,8 +27,6 @@ internal static class Program
             return;
         }
 
-        ApplicationConfiguration.Initialize();
-
         var paths = new AgentPaths();
         var logBuffer = new LogBuffer(capacity: 2000);
         using var fileLoggerProvider = new RollingFileLoggerProvider(paths.LogsDir, logBuffer);
@@ -45,8 +43,19 @@ internal static class Program
 
         try
         {
-            var trayContext = host.Services.GetRequiredService<TrayApplicationContext>();
-            Application.Run(trayContext);
+            var app = new App();
+            app.InitializeComponent();
+            app.ApplySystemThemeOnStartup();
+
+            using var trayService = host.Services.GetRequiredService<TrayService>();
+            app.Dispatcher.BeginInvoke(() => _ = trayService.InitializeOnStartupAsync());
+            app.Run();
+        }
+        catch (Exception ex)
+        {
+            var startupLogger = host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Startup");
+            startupLogger.LogCritical(ex, "Unhandled exception during PhonePeriph Agent startup/runtime");
+            throw;
         }
         finally
         {
@@ -94,8 +103,9 @@ internal static class Program
         services.AddSingleton<ConnectionManager>();
 
         services.AddHostedService<AgentHostedService>();
-        services.AddSingleton<LogForm>();
-        services.AddSingleton<QrPairingForm>();
-        services.AddSingleton<TrayApplicationContext>();
+        services.AddSingleton<QrPairingWindow>();
+        services.AddSingleton<SettingsWindow>();
+        services.AddSingleton<MainWindow>();
+        services.AddSingleton<TrayService>();
     }
 }

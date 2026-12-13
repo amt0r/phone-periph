@@ -337,3 +337,19 @@
   - `OpusAudioCodec` supports live `updateEncoderConfig` (bitrate, complexity, in-band FEC) and decodes up to `60 ms` (`2880` samples/channel) so 10/20/40 ms transitions never throw.
   - `PcAudioJitterBuffer` / `AudioJitterBuffer` support live `Reconfigure(targetMs, maxMs)` without recreating the audio stream, and `VbCableSink` / `WasapiDefaultRenderSink` scale `WasapiLatencyMs` (`20 ms` when `jitterTargetMs <= 40`, `40 ms` otherwise).
   - Changing `frameDurationMs` on Android `PhoneAudioFeature` restarts only the `AudioRecord` capture loop while preserving the active `MediaProjection` token and `FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION`. Receivers ignore transient mismatched-length frames during a hot frame-duration switch.
+
+---
+
+## UI/UX Modernization (Product Stage)
+
+### D53. Android Material 3 Dynamic Color & Windows WPF + `WPF-UI` Fluent Modernization
+- **Decision:** Transition PhonePeriph from the MVP diagnostic UI to a clean, English-only consumer product UI on both platforms while preserving every transport, session, orchestrator, and lifecycle invariant:
+  1. **Android (`Phone/app`, Material 3 + Dynamic Color):**
+     - Stay on `compose-bom:2026.02.01` (`material3 1.4.0`, `compileSdk/targetSdk 36`) so `targetSdk` remains `36` (preserving D14). Enable `dynamicLightColorScheme` / `dynamicDarkColorScheme` on Android 12+ with an ocean-indigo/teal fallback palette for Android 10–11 and full `enableEdgeToEdge()`.
+     - Split UI into focused screens: first-launch `OnboardingScreen` (permissions + Quick Settings tile prompt via `StatusBarManager.requestAddTileService` on API 33+ + battery check), pairing-first `PairingScreen`, clean `HomeScreen` (Connection Hero + Audio feature cards with clear `Off` / `Enabled` / `Starting` / `Working` / `Action needed` status pills + inline permission/consent actions + Air Mouse/Keyboard cards), refreshed `AirMouseScreen` (`showDebug = false` by default) & `KeyboardScreen`, and a dedicated `SettingsScreen` + `LogsScreen` containing all advanced tuning, permissions management, diagnostics, legacy manual host/secret, and 2000-line logs.
+     - Update `LinkService` ongoing foreground notification to use a monochrome vector `ic_notification_phoneperiph`, `CATEGORY_SERVICE`, `VISIBILITY_PUBLIC`, silent updates, dynamic human-readable status, and contextual actions (`Start Mic`/`Stop Mic`, `Cast Audio`/`Stop Cast`, `Disconnect` when connected; `Reconnect`, `Stop` when disconnected). Note: Android 16 `Notification.ProgressStyle` (`POST_PROMOTED_NOTIFICATIONS`) is reserved for time-bounded progress journeys (rideshare, delivery, navigation) and is intentionally not used for a persistent peripheral link service.
+  2. **Windows (`windows/Agent`, WPF + `WPF-UI` 4.x Fluent/Mica + `NotifyIcon` Tray):**
+     - Adopt `<UseWPF>true</UseWPF>` alongside `<UseWindowsForms>true</UseWindowsForms>` on `net8.0-windows` with `WPF-UI` (`FluentWindow`, `WindowBackdropType="Mica"`, `SystemThemeWatcher.Watch`) while keeping WinForms `NotifyIcon` / `ContextMenuStrip` isolated inside `TrayService.cs` and `TrayIconFactory.cs` (adapting monochrome tray glyph to Windows taskbar light/dark theme + status badge dot).
+     - Persist `hasPairedPhone` and `lastPairedDeviceName` in `config.json` (`AgentConfigStore`), updated automatically on `AuthOk` and reset on `RegenerateSecretAsync`. On startup, show `MainWindow` automatically with the QR pairing prompt when unpaired, and launch silently in the system tray when already paired.
+     - Surface VB-Cable availability (`VbCableSink.IsAvailable()`) and remote `NeedsUserAction` hints directly inside the Windows feature cards, while moving advanced audio/network tuning, diagnostics, and live rolling logs into `SettingsWindow`.
+  3. **Unified Branding:** Custom PhonePeriph smartphone-with-waves icon (`#16325B` -> `#0D7A84` gradient) across Android adaptive/monochrome/notification/QS icons and Windows multi-size `Assets/PhonePeriph.ico`.

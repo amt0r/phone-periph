@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -12,19 +14,35 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -51,13 +69,14 @@ import com.phoneperiph.feature.AirMouseDebugState
 import com.phoneperiph.feature.AxisMapping
 import com.phoneperiph.feature.FeatureState
 import com.phoneperiph.feature.GyroAxis
-import com.phoneperiph.feature.formatFeatureStateShort
 import com.phoneperiph.protocol.MouseEvent
 import java.util.Locale
 import kotlin.math.abs
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AirMouseScreen(
+    connected: Boolean,
     localState: FeatureState,
     remoteState: FeatureState,
     startLatencyMs: Double?,
@@ -127,172 +146,231 @@ fun AirMouseScreen(
 
     BackHandler(onBack = onBack)
 
-    var showDebug by remember { mutableStateOf(true) }
+    var showCalibration by remember { mutableStateOf(false) }
     val leftDown = (debugState.buttonsMask and MouseEvent.BUTTON_LEFT) != 0
     val rightDown = (debugState.buttonsMask and MouseEvent.BUTTON_RIGHT) != 0
+    val status = FeatureStatusMapper.resolveInputControlStatus(connected, localState, remoteState)
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        // Header
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            OutlinedButton(
-                onClick = onBack,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-            ) {
-                Text("Back", fontSize = 12.sp)
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Air Mouse", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                val latStr = startLatencyMs?.let { String.format(Locale.US, "start=%.0fms", it) } ?: "start=--"
-                val rttStr = rttMs?.let { String.format(Locale.US, "rtt=%.0fms", it) } ?: "rtt=--"
-                Text(
-                    text = "L:${formatFeatureStateShort(localState)} | R:${formatFeatureStateShort(remoteState)} | $latStr | $rttStr",
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 10.sp,
-                    lineHeight = 12.sp
-                )
-            }
-            OutlinedButton(
-                onClick = { showDebug = !showDebug },
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-            ) {
-                Text(if (showDebug) "Hide Debug" else "Debug", fontSize = 11.sp)
-            }
-        }
-
-        if (showDebug) {
-            AirMouseDebugPanel(
-                debugState = debugState,
-                onMappingChange = onMappingChange,
-                onSensitivityChange = onSensitivityChange,
-                onDeadzoneChange = onDeadzoneChange
+    Scaffold(
+        modifier = modifier,
+        topBar = {
+            TopAppBar(
+                title = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text("Air Mouse", fontWeight = FontWeight.SemiBold)
+                        StatusPill(text = status.badgeText, tone = status.tone)
+                    }
+                },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "Back",
+                        )
+                    }
+                },
+                actions = {
+                    IconToggleButton(
+                        checked = showCalibration,
+                        onCheckedChange = { showCalibration = it },
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Tune,
+                            contentDescription = "Calibration & diagnostics",
+                            tint = if (showCalibration) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                },
             )
         }
-
-        // Main touch area (Hold-to-Move) + Scroll Strip
-        Row(
+    ) { innerPadding ->
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                .fillMaxSize()
+                .padding(innerPadding)
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            val touchBg = if (debugState.isMoving) {
-                MaterialTheme.colorScheme.primaryContainer
-            } else {
-                MaterialTheme.colorScheme.surfaceVariant
+            AnimatedVisibility(visible = showCalibration) {
+                AirMouseCalibrationPanel(
+                    startLatencyMs = startLatencyMs,
+                    rttMs = rttMs,
+                    debugState = debugState,
+                    onMappingChange = onMappingChange,
+                    onSensitivityChange = onSensitivityChange,
+                    onDeadzoneChange = onDeadzoneChange
+                )
             }
-            Box(
+
+            // Main touch area (Hold-to-Move) + Scroll Strip
+            Row(
                 modifier = Modifier
-                    .weight(0.76f)
-                    .fillMaxHeight()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(touchBg)
-                    .border(2.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
-                    .pointerInput(Unit) {
-                        awaitPointerEventScope {
-                            var pressed = false
-                            try {
+                    .fillMaxWidth()
+                    .weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                val touchBg by animateColorAsState(
+                    targetValue = if (debugState.isMoving) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    },
+                    label = "touchPadBg"
+                )
+                val borderColor by animateColorAsState(
+                    targetValue = if (debugState.isMoving) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.outlineVariant
+                    },
+                    label = "touchPadBorder"
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(0.76f)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(touchBg)
+                        .border(2.dp, borderColor, RoundedCornerShape(24.dp))
+                        .pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                var pressed = false
+                                try {
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val nowPressed = event.changes.any { it.pressed }
+                                        if (nowPressed != pressed) {
+                                            pressed = nowPressed
+                                            currentHoldChange(nowPressed)
+                                        }
+                                        event.changes.forEach { it.consume() }
+                                    }
+                                } finally {
+                                    if (pressed) {
+                                        currentHoldChange(false)
+                                    }
+                                }
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(16.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.TouchApp,
+                            contentDescription = null,
+                            tint = if (debugState.isMoving) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(38.dp),
+                        )
+                        Text(
+                            text = if (debugState.isMoving) "Moving Cursor" else "Hold to Move",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = if (debugState.isMoving) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                        )
+                        Text(
+                            text = if (debugState.isMoving) "Tilt or point your phone" else "Press and hold here, then move your phone",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (debugState.isMoving) {
+                                MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .weight(0.24f)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(MaterialTheme.colorScheme.secondaryContainer)
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(24.dp))
+                        .pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                var rem = 0f
                                 while (true) {
                                     val event = awaitPointerEvent()
-                                    val nowPressed = event.changes.any { it.pressed }
-                                    if (nowPressed != pressed) {
-                                        pressed = nowPressed
-                                        currentHoldChange(nowPressed)
+                                    val active = event.changes.firstOrNull { it.pressed }
+                                    if (active != null && active.previousPressed) {
+                                        val dyPx = active.position.y - active.previousPosition.y
+                                        rem += (-dyPx * 1.5f)
+                                        val delta = rem.toInt()
+                                        if (delta != 0) {
+                                            rem -= delta
+                                            onScrollDelta(delta)
+                                        }
+                                    } else if (event.changes.none { it.pressed }) {
+                                        rem = 0f
                                     }
                                     event.changes.forEach { it.consume() }
                                 }
-                            } finally {
-                                if (pressed) {
-                                    currentHoldChange(false)
-                                }
                             }
-                        }
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = if (debugState.isMoving) "MOVING CURSOR" else "HOLD TO MOVE",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 18.sp
-                    )
-                    Text(
-                        text = "${debugState.gyroHz} Hz | ${debugState.txPps} pps",
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 12.sp
-                    )
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowUp,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                        Text(
+                            text = "SCROLL",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                    }
                 }
             }
 
-            Box(
+            // Left / Right mouse buttons (raw press/release)
+            Row(
                 modifier = Modifier
-                    .weight(0.24f)
-                    .fillMaxHeight()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.secondaryContainer)
-                    .border(2.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
-                    .pointerInput(Unit) {
-                        awaitPointerEventScope {
-                            var rem = 0f
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val active = event.changes.firstOrNull { it.pressed }
-                                if (active != null && active.previousPressed) {
-                                    val dyPx = active.position.y - active.previousPosition.y
-                                    rem += (-dyPx * 1.5f)
-                                    val delta = rem.toInt()
-                                    if (delta != 0) {
-                                        rem -= delta
-                                        onScrollDelta(delta)
-                                    }
-                                } else if (event.changes.none { it.pressed }) {
-                                    rem = 0f
-                                }
-                                event.changes.forEach { it.consume() }
-                            }
-                        }
-                    },
-                contentAlignment = Alignment.Center
+                    .fillMaxWidth()
+                    .height(96.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(
-                    text = "SCROLL\n▲\n▼",
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 12.sp
+                HoldButtonSurface(
+                    label = "Left Click",
+                    isDown = leftDown,
+                    onDownChanged = currentLeftChange,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                )
+                HoldButtonSurface(
+                    label = "Right Click",
+                    isDown = rightDown,
+                    onDownChanged = currentRightChange,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
                 )
             }
-        }
-
-        // Left / Right mouse buttons (raw press/release)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(104.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            HoldButtonSurface(
-                label = if (leftDown) "LEFT (DOWN)" else "LEFT",
-                isDown = leftDown,
-                onDownChanged = currentLeftChange,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-            )
-            HoldButtonSurface(
-                label = if (rightDown) "RIGHT (DOWN)" else "RIGHT",
-                isDown = rightDown,
-                onDownChanged = currentRightChange,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-            )
         }
     }
 }
@@ -304,13 +382,23 @@ private fun HoldButtonSurface(
     onDownChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val bg = if (isDown) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh
-    val fg = if (isDown) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+    val bg by animateColorAsState(
+        targetValue = if (isDown) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+        label = "btnBg"
+    )
+    val fg by animateColorAsState(
+        targetValue = if (isDown) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+        label = "btnFg"
+    )
+    val border by animateColorAsState(
+        targetValue = if (isDown) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+        label = "btnBorder"
+    )
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(20.dp))
             .background(bg)
-            .border(2.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
+            .border(1.5.dp, border, RoundedCornerShape(20.dp))
             .pointerInput(Unit) {
                 awaitPointerEventScope {
                     var down = false
@@ -336,107 +424,103 @@ private fun HoldButtonSurface(
         Text(
             text = label,
             color = fg,
-            fontWeight = FontWeight.Bold,
-            fontSize = 16.sp
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
         )
     }
 }
 
 @Composable
-private fun AirMouseDebugPanel(
+private fun AirMouseCalibrationPanel(
+    startLatencyMs: Double?,
+    rttMs: Double?,
     debugState: AirMouseDebugState,
     onMappingChange: (AxisMapping) -> Unit,
     onSensitivityChange: (Double) -> Unit,
     onDeadzoneChange: (Double) -> Unit
 ) {
     val mapping = debugState.mapping
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surfaceContainerLow, RoundedCornerShape(8.dp))
-            .padding(8.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+    Card(
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        Text(
-            text = String.format(
-                Locale.US,
-                "Raw(rad/s): gx=%+.3f gy=%+.3f gz=%+.3f | Map: mx=%+.3f my=%+.3f",
-                debugState.rawGx,
-                debugState.rawGy,
-                debugState.rawGz,
-                debugState.mappedX,
-                debugState.mappedY
-            ),
-            fontFamily = FontFamily.Monospace,
-            fontSize = 10.sp,
-            lineHeight = 12.sp
-        )
-        Text(
-            text = "Sensor: ${debugState.sensorName} | minDelay=${debugState.sensorMinDelayUs}us | ${mapping.formatCompact()}",
-            fontFamily = FontFamily.Monospace,
-            fontSize = 10.sp,
-            lineHeight = 12.sp
-        )
-
-        AxisSelectorRow(
-            label = "X <-",
-            selectedAxis = mapping.xAxis,
-            inverted = mapping.xInvert,
-            onSelectAxis = { axis -> onMappingChange(mapping.copy(xAxis = axis)) },
-            onToggleInvert = { onMappingChange(mapping.copy(xInvert = !mapping.xInvert)) }
-        )
-        AxisSelectorRow(
-            label = "Y <-",
-            selectedAxis = mapping.yAxis,
-            inverted = mapping.yInvert,
-            onSelectAxis = { axis -> onMappingChange(mapping.copy(yAxis = axis)) },
-            onToggleInvert = { onMappingChange(mapping.copy(yInvert = !mapping.yInvert)) }
-        )
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            OutlinedButton(
-                onClick = { onMappingChange(AxisMapping.YAW_PORTRAIT.copy(invertScroll = mapping.invertScroll)) },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                modifier = Modifier.height(30.dp)
-            ) {
-                Text("Yaw (-Z,-X)", fontSize = 10.sp)
-            }
-            OutlinedButton(
-                onClick = { onMappingChange(AxisMapping.ROLL_TILT.copy(invertScroll = mapping.invertScroll)) },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                modifier = Modifier.height(30.dp)
-            ) {
-                Text("Roll (+Y,-X)", fontSize = 10.sp)
-            }
-            OutlinedButton(
-                onClick = { onMappingChange(mapping.copy(invertScroll = !mapping.invertScroll)) },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                modifier = Modifier.height(30.dp)
-            ) {
-                Text(if (mapping.invertScroll) "Scroll:Inv" else "Scroll:Std", fontSize = 10.sp)
-            }
-        }
+            val latStr = startLatencyMs?.let { String.format(Locale.US, "%.0fms", it) } ?: "--"
+            val rttStr = rttMs?.let { String.format(Locale.US, "%.0fms", it) } ?: "--"
+            Text(
+                text = "Gyro ${debugState.gyroHz}Hz • ${debugState.txPps} pps • start=$latStr • rtt=$rttStr",
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            CompactDecimalField(
-                label = "Sensitivity",
-                value = debugState.sensitivity,
-                onCommit = onSensitivityChange,
-                modifier = Modifier.weight(1f)
+            AxisSelectorRow(
+                label = "X <-",
+                selectedAxis = mapping.xAxis,
+                inverted = mapping.xInvert,
+                onSelectAxis = { axis -> onMappingChange(mapping.copy(xAxis = axis)) },
+                onToggleInvert = { onMappingChange(mapping.copy(xInvert = !mapping.xInvert)) }
             )
-            CompactDecimalField(
-                label = "Deadzone",
-                value = debugState.deadzone,
-                onCommit = onDeadzoneChange,
-                modifier = Modifier.weight(1f)
+            AxisSelectorRow(
+                label = "Y <-",
+                selectedAxis = mapping.yAxis,
+                inverted = mapping.yInvert,
+                onSelectAxis = { axis -> onMappingChange(mapping.copy(yAxis = axis)) },
+                onToggleInvert = { onMappingChange(mapping.copy(yInvert = !mapping.yInvert)) }
             )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = { onMappingChange(AxisMapping.YAW_PORTRAIT.copy(invertScroll = mapping.invertScroll)) },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    modifier = Modifier.height(32.dp)
+                ) {
+                    Text("Yaw", fontSize = 11.sp)
+                }
+                OutlinedButton(
+                    onClick = { onMappingChange(AxisMapping.ROLL_TILT.copy(invertScroll = mapping.invertScroll)) },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    modifier = Modifier.height(32.dp)
+                ) {
+                    Text("Roll", fontSize = 11.sp)
+                }
+                OutlinedButton(
+                    onClick = { onMappingChange(mapping.copy(invertScroll = !mapping.invertScroll)) },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    modifier = Modifier.height(32.dp)
+                ) {
+                    Text(if (mapping.invertScroll) "Scroll: Inv" else "Scroll: Std", fontSize = 11.sp)
+                }
+                Spacer(modifier = Modifier.weight(1f))
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                CompactDecimalField(
+                    label = "Sensitivity",
+                    value = debugState.sensitivity,
+                    onCommit = onSensitivityChange,
+                    modifier = Modifier.weight(1f)
+                )
+                CompactDecimalField(
+                    label = "Deadzone",
+                    value = debugState.deadzone,
+                    onCommit = onDeadzoneChange,
+                    modifier = Modifier.weight(1f)
+                )
+            }
         }
     }
 }
@@ -451,14 +535,14 @@ private fun AxisSelectorRow(
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             text = label,
             fontFamily = FontFamily.Monospace,
             fontWeight = FontWeight.Bold,
-            fontSize = 11.sp
+            fontSize = 12.sp
         )
         for (axis in GyroAxis.entries) {
             val selected = axis == selectedAxis
@@ -466,7 +550,7 @@ private fun AxisSelectorRow(
                 Button(
                     onClick = { onSelectAxis(axis) },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                    modifier = Modifier.height(30.dp)
+                    modifier = Modifier.height(32.dp)
                 ) {
                     Text(axis.name, fontSize = 11.sp)
                 }
@@ -474,7 +558,7 @@ private fun AxisSelectorRow(
                 OutlinedButton(
                     onClick = { onSelectAxis(axis) },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                    modifier = Modifier.height(30.dp)
+                    modifier = Modifier.height(32.dp)
                 ) {
                     Text(axis.name, fontSize = 11.sp)
                 }
@@ -489,9 +573,9 @@ private fun AxisSelectorRow(
             onClick = onToggleInvert,
             colors = invColors,
             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-            modifier = Modifier.height(30.dp)
+            modifier = Modifier.height(32.dp)
         ) {
-            Text(if (inverted) "Inv:ON" else "Inv:OFF", fontSize = 10.sp)
+            Text(if (inverted) "Inv: On" else "Inv: Off", fontSize = 11.sp)
         }
     }
 }
@@ -521,7 +605,7 @@ private fun CompactDecimalField(
                 onCommit(parsed)
             }
         },
-        label = { Text(label, fontSize = 10.sp) },
+        label = { Text(label, fontSize = 11.sp) },
         singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
         modifier = modifier

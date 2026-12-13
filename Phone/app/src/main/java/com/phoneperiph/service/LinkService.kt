@@ -121,6 +121,7 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
     @Volatile private var microphoneFgsActive = false
     @Volatile private var mediaProjectionFgsActive = false
     @Volatile private var foregroundWiuLatched = false
+    @Volatile private var cachedPairedPcName: String = ""
 
     private val autoRecoverRunnable = Runnable {
         if (LinkServiceRecoveryPolicy.shouldRecoverFromOnCreateFallback(
@@ -398,13 +399,7 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
         val refreshedForeground = enterForegroundBaseType(reason)
         if (!refreshedForeground) {
             logBuffer.w(TAG, "startForeground blocked on $reason; continuing with OS-restored FGS state")
-            runCatching {
-                val nm = getSystemService(NotificationManager::class.java)
-                nm?.notify(
-                    NOTIFICATION_ID,
-                    buildNotification("Reconnecting ($reason) • FGS: ${currentFgsLabel()}")
-                )
-            }
+            refreshServiceNotification()
         }
         started = true
         startedAtMs = System.currentTimeMillis()
@@ -505,11 +500,11 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
         }
     }
 
-    private fun updateServiceNotification(contentText: String) {
+    private fun refreshServiceNotification() {
         if (destroyed || autoStopRequested) return
         runCatching {
             val nm = getSystemService(NotificationManager::class.java) ?: return
-            nm.notify(NOTIFICATION_ID, buildNotification(contentText))
+            nm.notify(NOTIFICATION_ID, buildNotification())
         }
     }
 
@@ -550,7 +545,7 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
     private fun enterForegroundBaseType(reason: String): Boolean {
         val fgsType = currentFgsType()
         val label = currentFgsLabel()
-        val notification = buildNotification("Running ($reason) • FGS: $label")
+        val notification = buildNotification()
         return try {
             ServiceCompat.startForeground(
                 this,
@@ -570,7 +565,7 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
         val interactive = isScreenInteractive()
         if (microphoneFgsActive) {
             val label = currentFgsLabel()
-            updateServiceNotification("Mic active ($reason) • FGS: $label")
+            refreshServiceNotification()
             statusHolder.update { it.copy(fgsType = label) }
             logBuffer.i(
                 TAG,
@@ -581,7 +576,7 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
         microphoneFgsActive = true
         val fgsType = currentFgsType()
         val label = currentFgsLabel()
-        val notification = buildNotification("Mic active ($reason) • FGS: $label")
+        val notification = buildNotification()
         return try {
             ServiceCompat.startForeground(
                 this,
@@ -612,7 +607,7 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
         microphoneFgsActive = false
         val fgsType = currentFgsType()
         val label = currentFgsLabel()
-        val notification = buildNotification("Running ($reason) • FGS: $label")
+        val notification = buildNotification()
         runCatching {
             ServiceCompat.startForeground(
                 this,
@@ -631,7 +626,7 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
         val interactive = isScreenInteractive()
         if (mediaProjectionFgsActive) {
             val label = currentFgsLabel()
-            updateServiceNotification("Phone Audio active ($reason) • FGS: $label")
+            refreshServiceNotification()
             statusHolder.update { it.copy(fgsType = label) }
             logBuffer.i(
                 TAG,
@@ -642,7 +637,7 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
         mediaProjectionFgsActive = true
         val fgsType = currentFgsType()
         val label = currentFgsLabel()
-        val notification = buildNotification("Phone Audio active ($reason) • FGS: $label")
+        val notification = buildNotification()
         return try {
             ServiceCompat.startForeground(
                 this,
@@ -672,7 +667,7 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
         mediaProjectionFgsActive = false
         val fgsType = currentFgsType()
         val label = currentFgsLabel()
-        val notification = buildNotification("Running ($reason) • FGS: $label")
+        val notification = buildNotification()
         runCatching {
             ServiceCompat.startForeground(
                 this,
@@ -737,6 +732,7 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
                 val (connected, quickStartActive, mainActivityResumed) = flags
                 syncLocksWithActiveFeatures()
                 syncNeedsUserActionNotifications(states, quickStartActive, mainActivityResumed)
+                refreshServiceNotification()
                 if (connected && !quickStartActive) {
                     if (!settings.micEnabled &&
                         states[MicFeature.ID] == FeatureState.Off &&
@@ -821,6 +817,7 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
 
         while (serviceScope.isActive && !autoStopRequested) {
             val cfg = repository.getLocalAppConfig()
+            cachedPairedPcName = cfg.pcName.trim()
             val secretStr = repository.getDefaultDevice()?.secret.orEmpty().trim()
             val pinnedFp = cfg.pinnedCertFingerprint.trim()
             savePairedFlag(this@LinkService, secretStr.isNotEmpty() && pinnedFp.isNotEmpty())
@@ -964,7 +961,7 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
                         if (busyLabel != lastBusyLabel) {
                             lastBusyLabel = busyLabel
                             logBuffer.i(TAG, "$busyLabel; standing by (retry every ${BUSY_RETRY_INTERVAL_MS / 1000}s)")
-                            updateServiceNotification("$busyLabel • Standby")
+                            refreshServiceNotification()
                         }
                         break
                     }
@@ -1307,7 +1304,8 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
                     )
                 }
                 val peerDisplayName = newAuth?.peerName?.ifBlank { "PC" } ?: "PC"
-                updateServiceNotification("Connected to $peerDisplayName ($transportLabel)")
+                if (peerDisplayName.isNotBlank()) cachedPairedPcName = peerDisplayName
+                refreshServiceNotification()
                 PhonePeriphTileService.requestUpdate(this@LinkService)
 
                 // Re-attach features to the new session before closing the old session so active
@@ -1406,7 +1404,7 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
             if (willAutoStop) {
                 stopSelfCleanly("pc_shutdown")
             } else {
-                updateServiceNotification("Reconnecting to PC...")
+                refreshServiceNotification()
                 PhonePeriphTileService.requestUpdate(this@LinkService)
             }
         }
@@ -1687,7 +1685,7 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
         )
 
         return NotificationCompat.Builder(this, ACTION_CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification_phoneperiph)
             .setContentTitle(consolidated.title)
             .setContentText(consolidated.text)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
@@ -1698,7 +1696,13 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
             .build()
     }
 
-    private fun buildNotification(contentText: String): Notification {
+    private fun buildNotification(): Notification {
+        val model = OngoingNotificationFormatter.format(
+            status = statusHolder.status.value,
+            pairedPcName = cachedPairedPcName,
+            featureStates = featureOrchestrator.localStates.value,
+        )
+
         val openIntent = PendingIntent.getActivity(
             this,
             0,
@@ -1712,6 +1716,13 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
             this,
             1,
             createStopIntent(this),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        val reconnectIntent = PendingIntent.getService(
+            this,
+            7,
+            createReconnectNowIntent(this, reason = "notification_reconnect"),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
@@ -1753,24 +1764,36 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
         )
 
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("PhonePeriph LinkService")
-            .setContentText(contentText)
+            .setSmallIcon(R.drawable.ic_notification_phoneperiph)
+            .setContentTitle(model.title)
+            .setContentText(model.text)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOngoing(true)
+            .setSilent(true)
+            .setShowWhen(false)
             .setOnlyAlertOnce(true)
             .setContentIntent(openIntent)
-            .addAction(0, "Stop", stopIntent)
 
-        if (microphoneFgsActive) {
-            builder.addAction(0, "Stop Mic", stopMicIntent)
-        } else {
-            builder.addAction(0, "Start Mic", startMicIntent)
-        }
+        model.subText?.let { builder.setSubText(it) }
 
-        if (mediaProjectionFgsActive) {
-            builder.addAction(0, "Stop Cast", stopPhoneAudioIntent)
+        if (model.connected) {
+            if (microphoneFgsActive) {
+                builder.addAction(0, "Stop Mic", stopMicIntent)
+            } else {
+                builder.addAction(0, "Start Mic", startMicIntent)
+            }
+
+            if (mediaProjectionFgsActive) {
+                builder.addAction(0, "Stop Cast", stopPhoneAudioIntent)
+            } else {
+                builder.addAction(0, "Cast Audio", phoneAudioConsentIntent)
+            }
+
+            builder.addAction(0, "Disconnect", stopIntent)
         } else {
-            builder.addAction(0, "Cast Audio", phoneAudioConsentIntent)
+            builder.addAction(0, "Reconnect", reconnectIntent)
+            builder.addAction(0, "Stop", stopIntent)
         }
 
         return builder.build()

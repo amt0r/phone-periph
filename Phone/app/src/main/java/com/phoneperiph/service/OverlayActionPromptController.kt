@@ -58,17 +58,17 @@ class OverlayActionPromptController @Inject constructor(
         dismissInternal("replace")
 
         val cardBg = GradientDrawable().apply {
-            setColor(Color.parseColor("#EE1E293B"))
-            cornerRadius = dp(16f).toFloat()
-            setStroke(dp(1f), Color.parseColor("#6694A3B8"))
+            setColor(Color.parseColor("#F21A1D24"))
+            cornerRadius = dp(22f).toFloat()
+            setStroke(dp(1f), Color.parseColor("#3D94A3B8"))
         }
 
         val container = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = cardBg
-            setPadding(dp(14f), dp(10f), dp(10f), dp(10f))
-            elevation = dp(8f).toFloat()
+            setPadding(dp(16f), dp(12f), dp(12f), dp(12f))
+            elevation = dp(10f).toFloat()
         }
 
         val textColumn = LinearLayout(context).apply {
@@ -103,10 +103,10 @@ class OverlayActionPromptController @Inject constructor(
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             setTextColor(Color.WHITE)
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#2563EB"))
-                cornerRadius = dp(10f).toFloat()
+                setColor(Color.parseColor("#0D7A84"))
+                cornerRadius = dp(18f).toFloat()
             }
-            setPadding(dp(12f), dp(6f), dp(12f), dp(6f))
+            setPadding(dp(14f), dp(8f), dp(14f), dp(8f))
             minHeight = 0
             minimumHeight = 0
             setOnClickListener {

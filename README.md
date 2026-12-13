@@ -57,31 +57,32 @@ dotnet run --project windows\Agent\PhonePeriph.Agent.csproj
 
 Or launch the built executable directly: `windows\Agent\bin\Debug\net8.0-windows\PhonePeriph.Agent.exe`.
 
-- The agent runs in the **Windows system tray** (single-instance). Double-click the tray icon or right-click -> **Show log & settings** to view live logs and settings.
-- **Tray icon colors:**
-  - **Gray** — `Idle` (waiting for connection / pairing)
-  - **Gold** — `Connecting`
-  - **DeepSkyBlue** — `Authenticating`
-  - **LimeGreen** — `Connected`
-  - **OrangeRed** — `Reconnecting`
+- The agent runs in the **Windows system tray** (single-instance) with a **Fluent Design (`WPF-UI` + Mica)** desktop dashboard.
+  - **First-run / unpaired behavior:** When no phone is paired yet (`hasPairedPhone: false`), the main window opens automatically and prompts you to click **Show QR Code**.
+  - **Paired behavior:** Starts quietly in the system tray; left-click or double-click the tray icon to open the dashboard, or right-click for quick audio toggles, **Show QR Code...**, and **Settings & Logs...**.
+- **Tray icon status dot colors:**
+  - **Gray** — `Idle` (waiting for phone)
+  - **Amber** — `Connecting` or `Needs action on phone`
+  - **SkyBlue** — `Authenticating`
+  - **Green** — `Connected`
+  - **Red-Orange** — `Reconnecting`
 
 ### 4. Pair Phone & PC (QR Code)
 Make sure your phone and PC are on the same LAN Wi-Fi (or connected via USB tethering):
 
-1. On **Windows**, right-click the tray icon -> **Pair Phone (QR)...** (or open **Show log & settings** and click **Pair Phone (QR)**).
+1. On **Windows**, click **Show QR Code** in the welcome window (or right-click the tray icon -> **Show QR Code...**).
 2. On **Android**, open **PhonePeriph**:
-   - Tap **Permissions** and allow **Microphone** (`RECORD_AUDIO`) and **Notifications** (`POST_NOTIFICATIONS`).
-   - Tap **Scan QR to Pair** and scan the QR code on your PC screen *(uses Google Code Scanner, no Camera permission needed; if unavailable, click **Copy URI** on Windows and use **Paste URI** on Android)*.
-   - Tap **Start service**.
-3. Verify the Windows tray icon turns **LimeGreen** (`Connected`) and the phone status header shows `Mode: Reverse TLS | TLS: TLSv1.3 (pin=...) | UDP: ready`.
+   - Complete the first-launch setup checklist (**Notifications**, **Microphone**, optional **Quick Settings Tile** and **Background Battery**) and tap **Continue to Pairing**.
+   - Tap **Scan QR Code** and scan the QR code on your PC screen *(uses Google Code Scanner, no Camera permission needed; if unavailable, click **Copy Pairing URI** on Windows and use **Paste Pairing URI** on Android)*.
+3. Once paired, the Windows window transitions to the live dashboard and the Android home screen shows your paired PC. Tap **Connect** on the phone (or use the **PhonePeriph** Quick Settings tile) to connect.
 
-To switch PCs or re-pair after regenerating the PC certificate, tap **Unpair** on the phone and scan the new QR code.
+To switch PCs or re-pair after regenerating the PC certificate/secret, open **Settings** (gear icon) -> **Unpair** on the phone and scan the new QR code.
 
 ### 5. Using Each Feature
 
-Feature switches (`Mic`, `PC Audio`, `Phone Audio`) and quality/latency settings (`Presets`, `Codec`, `Frame Size`, `Bitrates`, `Opus Complexity`, `Opus FEC`, `Jitter Buffer`, `UDP/TCP Media`, `Mouse Poll Interval`) are synchronized automatically between both devices (`Local` and `Remote` states are shown in the tray menu, **Show log & settings**, and the phone app).
+Each feature card on Android and Windows displays a live status pill (**Off**, **Enabled**, **Starting...**, **Working**, or an inline permission/prerequisite action such as **Grant**, **Allow Cast**, or **Get VB-Cable**). Advanced tuning (presets, codec, frame size, bitrates, jitter buffer, UDP/TCP, diagnostics, and live logs) lives under the **Settings** (gear icon) screen on both platforms.
 
-- **Quality & Latency Presets (Tray -> Quality Preset, Desktop -> Presets, Phone -> Quality & Latency Settings -> Tune):**
+- **Quality & Latency Presets (Settings -> Audio & Quality):**
   - **Low Latency:** `Opus` `10 ms` frames, `48/128 kbps`, complexity `5`, FEC `off`, `20 ms` jitter target, `4 ms` Air Mouse poll.
   - **Balanced (Default):** `Opus` `20 ms` frames, `32/96 kbps`, complexity `5`, FEC `on`, `60 ms` jitter target, `8 ms` Air Mouse poll.
   - **High Quality:** `Opus` `20 ms` frames, `96/256 kbps`, complexity `10`, FEC `on`, `60 ms` jitter target, `8 ms` Air Mouse poll.
@@ -114,7 +115,7 @@ Feature switches (`Mic`, `PC Audio`, `Phone Audio`) and quality/latency settings
 
 ### 6. Recommended Daily Setup
 
-- **Windows Autostart:** Right-click the tray icon -> check **Autostart** (`HKCU\...\Run`).
+- **Windows Autostart:** Open **Settings & Logs** -> **General** -> toggle **Start with Windows** (`HKCU\...\Run`).
 - **Auto USB Tethering & Seamless Handover (Lower Latency than Wi-Fi):**
   1. **Android:** Enable **Developer options** (**Settings** -> **About device** -> **Version** -> tap **Build number** 7 times), then set **Settings** -> **System & update** -> **Developer options** -> **Default USB configuration** to **USB tethering**.
   2. **Windows 11 Interface Metric (keeps PC internet on Wi-Fi/Ethernet while PhonePeriph uses USB):**
@@ -136,11 +137,11 @@ Feature switches (`Mic`, `PC Audio`, `Phone Audio`) and quality/latency settings
 
 ## Configuration & Logs
 
-- **Config directory:** Right-click tray icon -> **Open config folder** (`%AppData%\PhonePeriph\`).
-  - `config.json` — device identity, pairing secret, last known host/port, audio/UDP/Opus preferences, and synchronized shared settings.
+- **Config directory:** Open **Settings & Logs** -> **General** -> **Open Folder** (`%AppData%\PhonePeriph\`).
+  - `config.json` — device identity, pairing secret, pairing state (`hasPairedPhone`), last known host/port, audio/UDP/Opus preferences, and synchronized shared settings.
   - `pc-cert.pfx` — auto-generated ECDSA certificate used for Reverse TLS pinning.
-  - `logs\agent-YYYY-MM-DD.log` — daily rolling Windows agent logs.
-- **Android logs:** In-app scrolling 2000-line log ring buffer (`LogBuffer`) and `adb logcat` (`PhonePeriph/*`).
+  - `logs\agent-YYYY-MM-DD.log` — daily rolling Windows agent logs (also viewable in **Settings & Logs** -> **Diagnostics & Logs**).
+- **Android logs:** Open **Settings** (gear icon) -> **Live Logs** (2000-line in-app ring buffer with search & copy) and `adb logcat` (`PhonePeriph/*`).
 
 Key `config.json` options:
 
@@ -225,5 +226,11 @@ dotnet test windows\PcAgent.sln
 2. **1-Tap Quick Settings Tile:** Swipe down Android Quick Settings, edit tiles, and add **PhonePeriph**. With the Windows Agent running, tap the **PhonePeriph** tile once: confirm `LinkService` starts without opening `MainActivity` (Recents remains empty), connects within `0.1–2 s`, and the tile subtitle updates to the PC name. Long-press the tile to verify `MainActivity` opens via `QS_TILE_PREFERENCES`.
 3. **Auto-Stop on PC Exit / Windows Shutdown:** With the phone connected, right-click the Windows tray icon -> **Exit** (or shut down / sign out of Windows). Confirm the phone receives `Bye("pc_shutdown")`, stops `LinkService`, removes the notification, and resets the Quick Settings tile to `Off` without manual interaction.
 4. **Auto-Stop on 3-Minute Unreachable Timeout:** Start `LinkService` via the Quick Settings tile while the PC Agent is closed, leave it disconnected for 3 minutes (`180 s`), and confirm `LinkService` logs `PC unreachable for 180s; auto-stopping LinkService` and clears the notification automatically.
+
+### Modern UI Verification Checklist (Material 3 + Windows 11 Fluent)
+1. **Unpaired First Launch:** Clear app data on Android and delete `config.json` on Windows. Launch Windows Agent -> verify `MainWindow` opens automatically with **Show QR Code**. Launch Android -> verify the first-launch permission checklist (Notifications, Microphone, Quick Settings Tile, Battery) flows cleanly into the **Pair with your PC** screen.
+2. **Paired Quiet Tray & Dashboard:** Pair via QR code -> verify Windows switches to the live dashboard (and on next launch starts quietly in the system tray with the monochrome PhonePeriph icon + status dot). Verify Android skips onboarding and opens directly to the Material 3 Home dashboard (Dynamic Color on Android 12+).
+3. **Feature Statuses & Missing Prerequisites:** On Windows without VB-Cable installed, verify **Phone Microphone** shows `VB-Cable required` with **Get VB-Cable** / **Recheck** actions. On Android with Microphone permission denied, verify **Phone Microphone** / **Phone Audio** indicate `Permission needed` with a working **Grant** / **Open Settings** action.
+4. **Foreground Notification & Settings/Logs:** Connect and toggle features -> verify the Android ongoing notification displays the monochrome icon, `"Connected to <PC>"`, active feature summary, and contextual actions. Open **Settings** (gear icon) on both apps to verify advanced audio/network settings and live logs are cleanly separated from the main dashboard.
 
 See [docs/PROTOCOL.md](docs/PROTOCOL.md), [docs/DECISIONS.md](docs/DECISIONS.md), and [docs/SPIKES.md](docs/SPIKES.md) for protocol details, architectural decisions, and real-device verification logs.

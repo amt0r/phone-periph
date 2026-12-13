@@ -85,23 +85,23 @@ object QuickStartPolicy {
 
         val (title, text, buttonLabel) = when {
             (needMicForeground || needPermission) && needMediaProjection -> Triple(
-                "PhonePeriph: Action needed",
-                "Tap to activate Microphone and Phone Audio in one flow.",
+                "Permission needed",
+                "Tap to allow Microphone and Phone Audio sharing.",
                 "Enable Mic & Cast"
             )
             needMediaProjection -> Triple(
-                "PhonePeriph: Action needed (Phone Audio)",
-                "Phone Audio requires audio cast consent to stream.",
+                "Allow Phone Audio sharing",
+                "Tap to share your phone's audio with your PC.",
                 "Grant Cast Consent"
             )
             needMicForeground -> Triple(
-                "PhonePeriph: Action needed (Microphone)",
-                "Microphone must be activated from foreground on Android 16.",
+                "Microphone activation needed",
+                "Tap to start streaming your phone microphone.",
                 "Start Mic"
             )
             else -> Triple(
-                "PhonePeriph: Permission needed",
-                "Microphone permission is required to start audio capture.",
+                "Microphone permission needed",
+                "Allow microphone access to stream audio to your PC.",
                 "Grant Permission"
             )
         }

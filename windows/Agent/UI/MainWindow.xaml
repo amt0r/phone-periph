@@ -1,0 +1,382 @@
+<ui:FluentWindow x:Class="PhonePeriph.Agent.UI.MainWindow"
+                 xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                 xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                 xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+                 Title="PhonePeriph"
+                 Icon="pack://application:,,,/PhonePeriph.Agent;component/Assets/PhonePeriph.ico"
+                 Width="470"
+                 Height="670"
+                 MinWidth="430"
+                 MinHeight="560"
+                 WindowStartupLocation="CenterScreen"
+                 ExtendsContentIntoTitleBar="True"
+                 WindowBackdropType="Mica">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <ui:TitleBar Grid.Row="0" Title="PhonePeriph" ShowMaximize="False">
+            <ui:TitleBar.TrailingContent>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,6,0">
+                    <ui:Button x:Name="HeaderQrButton"
+                               Icon="{ui:SymbolIcon QrCode24}"
+                               ToolTip="Show Pairing QR Code"
+                               Appearance="Transparent"
+                               Padding="8,5"
+                               Margin="0,0,4,0"
+                               Click="HeaderQrButton_Click" />
+                    <ui:Button x:Name="HeaderSettingsButton"
+                               Icon="{ui:SymbolIcon Settings24}"
+                               ToolTip="Settings &amp; Logs"
+                               Appearance="Transparent"
+                               Padding="8,5"
+                               Click="HeaderSettingsButton_Click" />
+                </StackPanel>
+            </ui:TitleBar.TrailingContent>
+        </ui:TitleBar>
+
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+            <Grid Margin="20,4,20,20">
+                <!-- UNPAIRED WELCOME / QR ONBOARDING VIEW -->
+                <StackPanel x:Name="UnpairedPanel" Visibility="Collapsed">
+                    <ui:Card Padding="24" Margin="0,12,0,0">
+                        <StackPanel HorizontalAlignment="Center">
+                            <Image Source="pack://application:,,,/PhonePeriph.Agent;component/Assets/PhonePeriph.ico"
+                                   Width="64"
+                                   Height="64"
+                                   Margin="0,4,0,16" />
+
+                            <TextBlock Text="Connect your phone"
+                                       FontSize="22"
+                                       FontWeight="SemiBold"
+                                       HorizontalAlignment="Center"
+                                       Margin="0,0,0,6" />
+
+                            <TextBlock Text="Pair your Android phone to use its microphone, speakers, air mouse, and keyboard with this PC."
+                                       TextAlignment="Center"
+                                       TextWrapping="Wrap"
+                                       Opacity="0.75"
+                                       Margin="0,0,0,18" />
+
+                            <ui:Button x:Name="ShowQrPrimaryButton"
+                                       Content="Show QR Code"
+                                       Icon="{ui:SymbolIcon QrCode24}"
+                                       Appearance="Primary"
+                                       HorizontalAlignment="Center"
+                                       Padding="22,10"
+                                       FontSize="14"
+                                       Click="ShowQrPrimaryButton_Click" />
+
+                            <StackPanel x:Name="InlineQrContainer" Visibility="Collapsed" Margin="0,18,0,0">
+                                <Border Background="White"
+                                        CornerRadius="18"
+                                        Padding="14"
+                                        HorizontalAlignment="Center"
+                                        BorderBrush="#22000000"
+                                        BorderThickness="1">
+                                    <Image x:Name="InlineQrImage"
+                                           Width="220"
+                                           Height="220"
+                                           Stretch="Uniform"
+                                           RenderOptions.BitmapScalingMode="NearestNeighbor" />
+                                </Border>
+
+                                <TextBlock Text="Open PhonePeriph on your phone and scan this QR code."
+                                           TextAlignment="Center"
+                                           TextWrapping="Wrap"
+                                           Opacity="0.75"
+                                           FontSize="12.5"
+                                           Margin="0,12,0,12" />
+
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                                    <ui:Button x:Name="InlineCopyUriButton"
+                                               Content="Copy Pairing URI"
+                                               Margin="0,0,8,0"
+                                               Click="InlineCopyUriButton_Click" />
+                                    <ui:Button Content="Refresh"
+                                               Click="InlineRefreshQrButton_Click" />
+                                </StackPanel>
+                            </StackPanel>
+                        </StackPanel>
+                    </ui:Card>
+                </StackPanel>
+
+                <!-- PAIRED DASHBOARD VIEW -->
+                <StackPanel x:Name="DashboardPanel" Visibility="Visible">
+                    <!-- Connection Hero Card -->
+                    <ui:Card Padding="18" Margin="0,0,0,14">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+
+                            <Border Grid.Column="0"
+                                    Width="44"
+                                    Height="44"
+                                    CornerRadius="12"
+                                    Background="{DynamicResource ControlFillColorSecondaryBrush}"
+                                    Margin="0,0,14,0">
+                                <ui:SymbolIcon Symbol="Phone24" FontSize="22" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                <TextBlock x:Name="PeerNameText"
+                                           Text="Phone"
+                                           FontSize="17"
+                                           FontWeight="SemiBold"
+                                           TextTrimming="CharacterEllipsis" />
+                                <StackPanel Orientation="Horizontal" Margin="0,4,0,0" VerticalAlignment="Center">
+                                    <Ellipse x:Name="ConnectionDot"
+                                             Width="8"
+                                             Height="8"
+                                             Margin="0,0,6,0"
+                                             VerticalAlignment="Center" />
+                                    <TextBlock x:Name="ConnectionStatusText"
+                                               Text="Waiting for phone..."
+                                               FontSize="12.5"
+                                               Opacity="0.8" />
+                                </StackPanel>
+                            </StackPanel>
+
+                            <Border x:Name="TransportBadge"
+                                    Grid.Column="2"
+                                    CornerRadius="10"
+                                    Padding="10,4"
+                                    VerticalAlignment="Center"
+                                    Visibility="Collapsed">
+                                <TextBlock x:Name="TransportBadgeText"
+                                           FontSize="11.5"
+                                           FontWeight="SemiBold" />
+                            </Border>
+                        </Grid>
+                    </ui:Card>
+
+                    <!-- Waiting Peer Switch Banner -->
+                    <ui:Card x:Name="WaitingPeerBanner"
+                             Visibility="Collapsed"
+                             Padding="14,10"
+                             Margin="0,0,0,14">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="WaitingPeerText"
+                                       Grid.Column="0"
+                                       VerticalAlignment="Center"
+                                       TextWrapping="Wrap"
+                                       FontSize="13" />
+                            <ui:Button x:Name="SwitchPeerButton"
+                                       Grid.Column="1"
+                                       Content="Switch"
+                                       Appearance="Primary"
+                                       Margin="10,0,0,0"
+                                       Click="SwitchPeerButton_Click" />
+                        </Grid>
+                    </ui:Card>
+
+                    <!-- Audio Section Header + Quick Toggle -->
+                    <Grid Margin="2,0,2,10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0"
+                                   Text="Audio"
+                                   FontSize="15"
+                                   FontWeight="SemiBold"
+                                   VerticalAlignment="Center"
+                                   Opacity="0.85" />
+                        <ui:Button x:Name="AllAudioButton"
+                                   Grid.Column="1"
+                                   Content="Enable All Audio"
+                                   Appearance="Secondary"
+                                   Padding="12,5"
+                                   FontSize="12.5"
+                                   Click="AllAudioButton_Click" />
+                    </Grid>
+
+                    <!-- Mic Feature Card -->
+                    <ui:Card Padding="15" Margin="0,0,0,10">
+                        <StackPanel>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <ui:SymbolIcon Grid.Column="0" Symbol="Mic24" FontSize="22" Margin="0,0,12,0" VerticalAlignment="Center" />
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock Text="Phone Microphone" FontSize="14.5" FontWeight="SemiBold" Margin="0,0,8,0" />
+                                        <Border x:Name="MicBadge" CornerRadius="10" Padding="8,2">
+                                            <TextBlock x:Name="MicBadgeText" FontSize="11" FontWeight="SemiBold" Text="Off" />
+                                        </Border>
+                                    </StackPanel>
+                                    <TextBlock Text="Use phone mic as Windows virtual microphone"
+                                               FontSize="12"
+                                               Opacity="0.7"
+                                               Margin="0,2,0,0" />
+                                </StackPanel>
+                                <ui:ToggleSwitch x:Name="MicToggle"
+                                                 Grid.Column="2"
+                                                 Checked="MicToggle_Changed"
+                                                 Unchecked="MicToggle_Changed" />
+                            </Grid>
+
+                            <Border x:Name="MicHintBanner"
+                                    Visibility="Collapsed"
+                                    CornerRadius="10"
+                                    Padding="10,8"
+                                    Margin="0,10,0,0"
+                                    Background="{DynamicResource ControlFillColorSecondaryBrush}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="MicHintText"
+                                               Grid.Column="0"
+                                               FontSize="12"
+                                               TextWrapping="Wrap"
+                                               VerticalAlignment="Center"
+                                               Opacity="0.88" />
+                                    <StackPanel x:Name="MicVbCableActions"
+                                                Grid.Column="1"
+                                                Orientation="Horizontal"
+                                                Visibility="Collapsed"
+                                                Margin="8,0,0,0">
+                                        <ui:Button Content="Get VB-Cable"
+                                                   Padding="10,4"
+                                                   FontSize="11.5"
+                                                   Margin="0,0,6,0"
+                                                   Click="DownloadVbCableButton_Click" />
+                                        <ui:Button Content="Recheck"
+                                                   Padding="10,4"
+                                                   FontSize="11.5"
+                                                   Click="RecheckVbCableButton_Click" />
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+                        </StackPanel>
+                    </ui:Card>
+
+                    <!-- PC Audio Feature Card -->
+                    <ui:Card Padding="15" Margin="0,0,0,10">
+                        <StackPanel>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <ui:SymbolIcon Grid.Column="0" Symbol="Headphones24" FontSize="22" Margin="0,0,12,0" VerticalAlignment="Center" />
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock Text="PC Audio to Phone" FontSize="14.5" FontWeight="SemiBold" Margin="0,0,8,0" />
+                                        <Border x:Name="PcAudioBadge" CornerRadius="10" Padding="8,2">
+                                            <TextBlock x:Name="PcAudioBadgeText" FontSize="11" FontWeight="SemiBold" Text="Off" />
+                                        </Border>
+                                    </StackPanel>
+                                    <TextBlock Text="Stream PC system audio to your phone speaker"
+                                               FontSize="12"
+                                               Opacity="0.7"
+                                               Margin="0,2,0,0" />
+                                </StackPanel>
+                                <ui:ToggleSwitch x:Name="PcAudioToggle"
+                                                 Grid.Column="2"
+                                                 Checked="PcAudioToggle_Changed"
+                                                 Unchecked="PcAudioToggle_Changed" />
+                            </Grid>
+
+                            <Border x:Name="PcAudioHintBanner"
+                                    Visibility="Collapsed"
+                                    CornerRadius="10"
+                                    Padding="10,8"
+                                    Margin="0,10,0,0"
+                                    Background="{DynamicResource ControlFillColorSecondaryBrush}">
+                                <TextBlock x:Name="PcAudioHintText" FontSize="12" TextWrapping="Wrap" Opacity="0.88" />
+                            </Border>
+                        </StackPanel>
+                    </ui:Card>
+
+                    <!-- Phone Audio Feature Card -->
+                    <ui:Card Padding="15" Margin="0,0,0,14">
+                        <StackPanel>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <ui:SymbolIcon Grid.Column="0" Symbol="Cast24" FontSize="22" Margin="0,0,12,0" VerticalAlignment="Center" />
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock Text="Phone Audio to PC" FontSize="14.5" FontWeight="SemiBold" Margin="0,0,8,0" />
+                                        <Border x:Name="PhoneAudioBadge" CornerRadius="10" Padding="8,2">
+                                            <TextBlock x:Name="PhoneAudioBadgeText" FontSize="11" FontWeight="SemiBold" Text="Off" />
+                                        </Border>
+                                    </StackPanel>
+                                    <TextBlock Text="Play phone media through PC speakers"
+                                               FontSize="12"
+                                               Opacity="0.7"
+                                               Margin="0,2,0,0" />
+                                </StackPanel>
+                                <ui:ToggleSwitch x:Name="PhoneAudioToggle"
+                                                 Grid.Column="2"
+                                                 Checked="PhoneAudioToggle_Changed"
+                                                 Unchecked="PhoneAudioToggle_Changed" />
+                            </Grid>
+
+                            <Border x:Name="PhoneAudioHintBanner"
+                                    Visibility="Collapsed"
+                                    CornerRadius="10"
+                                    Padding="10,8"
+                                    Margin="0,10,0,0"
+                                    Background="{DynamicResource ControlFillColorSecondaryBrush}">
+                                <TextBlock x:Name="PhoneAudioHintText" FontSize="12" TextWrapping="Wrap" Opacity="0.88" />
+                            </Border>
+                        </StackPanel>
+                    </ui:Card>
+
+                    <!-- Input Controls Status Card -->
+                    <TextBlock Text="Input Controls"
+                               FontSize="15"
+                               FontWeight="SemiBold"
+                               Opacity="0.85"
+                               Margin="2,0,2,10" />
+
+                    <ui:Card Padding="15">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <ui:SymbolIcon Grid.Column="0" Symbol="Cursor24" FontSize="22" Margin="0,0,12,0" VerticalAlignment="Center" />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                <TextBlock Text="Air Mouse &amp; Keyboard" FontSize="14.5" FontWeight="SemiBold" />
+                                <TextBlock Text="Launch directly from the phone app when connected"
+                                           FontSize="12"
+                                           Opacity="0.7"
+                                           TextWrapping="Wrap"
+                                           Margin="0,2,0,0" />
+                            </StackPanel>
+                            <Border x:Name="InputBadge"
+                                    Grid.Column="2"
+                                    CornerRadius="10"
+                                    Padding="9,3"
+                                    VerticalAlignment="Center">
+                                <TextBlock x:Name="InputBadgeText" FontSize="11" FontWeight="SemiBold" Text="Ready" />
+                            </Border>
+                        </Grid>
+                    </ui:Card>
+                </StackPanel>
+            </Grid>
+        </ScrollViewer>
+    </Grid>
+</ui:FluentWindow>
