@@ -118,7 +118,8 @@ class MediaProjectionCaptureBackend @Inject constructor(
     override fun startCapture(
         sampleRate: Int,
         channels: Int,
-        audioSource: Int
+        audioSource: Int,
+        frameDurationMs: Int
     ): Flow<ByteArray> = callbackFlow {
         val projection = activeProjection
         if (projection == null) {
@@ -138,7 +139,7 @@ class MediaProjectionCaptureBackend @Inject constructor(
             AudioFormat.CHANNEL_IN_STEREO
         }
         val encoding = AudioFormat.ENCODING_PCM_16BIT
-        val samplesPerChannel = (sampleRate * ProtocolConstants.AUDIO_FRAME_DURATION_MS) / 1000
+        val samplesPerChannel = (sampleRate * frameDurationMs) / 1000
         val frameBytes = samplesPerChannel * channels * 2
 
         val minBuf = AudioRecord.getMinBufferSize(sampleRate, channelConfig, encoding)
@@ -188,7 +189,7 @@ class MediaProjectionCaptureBackend @Inject constructor(
                 record.startRecording()
                 logBuffer.i(
                     TAG,
-                    "Playback AudioRecord started (NO VirtualDisplay): rate=${sampleRate}Hz ch=$channels " +
+                    "Playback AudioRecord started (NO VirtualDisplay): rate=${sampleRate}Hz ch=$channels frameMs=$frameDurationMs " +
                         "excludeUid=${Process.myUid()} bufBytes=$bufferSize frameBytes=$frameBytes"
                 )
 

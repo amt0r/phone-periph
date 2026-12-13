@@ -10,6 +10,7 @@ import com.phoneperiph.protocol.AudioParams
 import com.phoneperiph.protocol.Channels
 import com.phoneperiph.protocol.Frame
 import com.phoneperiph.protocol.FrameKinds
+import com.phoneperiph.protocol.SettingsDocument
 import com.phoneperiph.service.MediaProjectionForegroundController
 import com.phoneperiph.session.Session
 import kotlinx.coroutines.CancellationException
@@ -63,8 +64,63 @@ class PhoneAudioFeature @Inject constructor(
     @Volatile private var lastCodecTag: String = Pcm16AudioCodec.CODEC_ID
     @Volatile private var lastRmsDbfs: Double = -96.0
     @Volatile private var opusCodec: OpusAudioCodec? = null
+    @Volatile private var preferOpus: Boolean = true
+    @Volatile private var currentFrameDurationMs: Int = SettingsDocument.DEFAULT_AUDIO_FRAME_DURATION_MS
+    @Volatile private var currentAudioBitrateKbps: Int = SettingsDocument.DEFAULT_AUDIO_BITRATE_KBPS
+    @Volatile private var currentOpusComplexity: Int = SettingsDocument.DEFAULT_OPUS_COMPLEXITY
+    @Volatile private var currentOpusFec: Boolean = SettingsDocument.DEFAULT_OPUS_FEC
 
     fun hasActiveProjection(): Boolean = mediaProjectionBackend.hasActiveProjection()
+
+    suspend fun updateAudioSettings(
+        audioCodec: String,
+        frameDurationMs: Int,
+        audioBitrateKbps: Int,
+        opusComplexity: Int,
+        opusFec: Boolean,
+    ) {
+        val normalizedCodec = SettingsDocument.normalizeAudioCodec(audioCodec)
+        val normalizedFrameMs = SettingsDocument.normalizeFrameDurationMs(frameDurationMs)
+        val clampedBitrateKbps = audioBitrateKbps.coerceIn(
+            SettingsDocument.MIN_AUDIO_BITRATE_KBPS,
+            SettingsDocument.MAX_AUDIO_BITRATE_KBPS
+        )
+        val clampedComplexity = opusComplexity.coerceIn(
+            SettingsDocument.MIN_OPUS_COMPLEXITY,
+            SettingsDocument.MAX_OPUS_COMPLEXITY
+        )
+
+        mutex.withLock {
+            preferOpus = (normalizedCodec == AudioParams.CODEC_OPUS)
+            currentAudioBitrateKbps = clampedBitrateKbps
+            currentOpusComplexity = clampedComplexity
+            currentOpusFec = opusFec
+
+            val frameChanged = currentFrameDurationMs != normalizedFrameMs
+            if (frameChanged) {
+                currentFrameDurationMs = normalizedFrameMs
+                opusCodec = null
+                logBuffer.i(TAG, "PhoneAudio frame duration updated to ${normalizedFrameMs}ms")
+                if (captureJob?.isActive == true && activeSession != null) {
+                    // Restart ONLY the AudioRecord capture loop while preserving MediaProjection & FGS!
+                    statsJob?.cancel()
+                    statsJob = null
+                    captureJob?.cancel()
+                    captureJob = null
+                    val backend = captureBackends[MediaProjectionCaptureBackend.ID] ?: mediaProjectionBackend
+                    startCaptureLoopsLocked(
+                        backend = backend,
+                        sampleRate = DEFAULT_SAMPLE_RATE,
+                        channels = DEFAULT_CHANNELS,
+                        frameDurationMs = normalizedFrameMs,
+                        trigger = "frame_duration:${normalizedFrameMs}ms"
+                    )
+                }
+            } else {
+                opusCodec?.updateEncoderConfig(clampedBitrateKbps * 1000, clampedComplexity, opusFec)
+            }
+        }
+    }
 
     override suspend fun start(session: Session) {
         startStreamingInternal(
@@ -208,76 +264,105 @@ class PhoneAudioFeature @Inject constructor(
                 return
             }
 
-            framesSentThisSec.set(0L)
-            totalFramesSent.set(0L)
-            txWireBytesThisSec.set(0L)
-            lastCodecTag = Pcm16AudioCodec.CODEC_ID
-            lastRmsDbfs = -96.0
-            val codec = opusCodec ?: OpusAudioCodec.createForStereoAudio().also { opusCodec = it }
-            codec.reset()
-
-            transition(FeatureState.Active)
-            logBuffer.i(
-                TAG,
-                "PhoneAudio streaming started: ${params.sampleRate}Hz ch=${params.channels} trigger=$trigger"
+            startCaptureLoopsLocked(
+                backend = backend,
+                sampleRate = params.sampleRate,
+                channels = params.channels,
+                frameDurationMs = currentFrameDurationMs,
+                trigger = trigger
             )
+        }
+    }
 
-            captureJob = scope.launch {
-                try {
-                    backend.startCapture(params.sampleRate, params.channels).collect { pcmFrame ->
-                        lastRmsDbfs = computeRmsDbfs(pcmFrame)
-                        val currentSession = activeSession ?: return@collect
-                        val useOpus = currentSession.peerCaps.contains(OpusAudioCodec.CODEC_ID)
-                        val payload = if (useOpus) codec.encodePcmBytes(pcmFrame) else pcmFrame
-                        val kind = if (useOpus) FrameKinds.AUDIO_OPUS else FrameKinds.DEFAULT
-                        lastCodecTag = if (useOpus) OpusAudioCodec.CODEC_ID else Pcm16AudioCodec.CODEC_ID
-                        txWireBytesThisSec.addAndGet(payload.size.toLong())
-
-                        val frame = Frame(
-                            channel = Channels.PHONE_AUDIO,
-                            kind = kind,
-                            flags = 0,
-                            timestampUs = System.nanoTime() / 1_000L,
-                            payload = payload
-                        )
-                        currentSession.sendFrame(frame)
-                        framesSentThisSec.incrementAndGet()
-                        totalFramesSent.incrementAndGet()
-                    }
-                } catch (_: CancellationException) {
-                    // normal stop
-                } catch (t: Throwable) {
-                    logBuffer.e(TAG, "PhoneAudio capture loop failed", t)
-                    transition(FeatureState.Error(t.message ?: "PhoneAudio capture failed"))
-                }
+    private fun startCaptureLoopsLocked(
+        backend: AudioCaptureBackend,
+        sampleRate: Int,
+        channels: Int,
+        frameDurationMs: Int,
+        trigger: String,
+    ) {
+        framesSentThisSec.set(0L)
+        totalFramesSent.set(0L)
+        txWireBytesThisSec.set(0L)
+        lastCodecTag = Pcm16AudioCodec.CODEC_ID
+        lastRmsDbfs = -96.0
+        val existingCodec = opusCodec
+        val codec = if (existingCodec != null && existingCodec.frameDurationMs == frameDurationMs) {
+            existingCodec.also {
+                it.updateEncoderConfig(currentAudioBitrateKbps * 1000, currentOpusComplexity, currentOpusFec)
+                it.reset()
             }
+        } else {
+            OpusAudioCodec.createForStereoAudio(
+                frameDurationMs = frameDurationMs,
+                bitrate = currentAudioBitrateKbps * 1000,
+                complexity = currentOpusComplexity,
+                useInbandFec = currentOpusFec
+            ).also { opusCodec = it }
+        }
 
-            statsJob?.cancel()
-            statsJob = scope.launch {
-                while (isActive) {
-                    delay(1_000L)
-                    val fps = framesSentThisSec.getAndSet(0L)
-                    val total = totalFramesSent.get()
-                    val wireBytes = txWireBytesThisSec.getAndSet(0L)
-                    val kbps = wireBytes * 8.0 / 1000.0
-                    val rms = lastRmsDbfs
-                    val bar = formatLevelBar(rms)
-                    val xport = if (activeSession?.isUdpActive == true) "udp" else "tcp"
-                    logBuffer.i(
-                        TAG,
-                        String.format(
-                            Locale.US,
-                            "PhoneAudio(tx %s/%s %.1fkbps): fps=%d total=%d rms=%.1fdBFS %s",
-                            lastCodecTag,
-                            xport,
-                            kbps,
-                            fps,
-                            total,
-                            rms,
-                            bar
-                        )
+        transition(FeatureState.Active)
+        logBuffer.i(
+            TAG,
+            "PhoneAudio streaming started: ${sampleRate}Hz ch=$channels frameMs=$frameDurationMs trigger=$trigger"
+        )
+
+        captureJob = scope.launch {
+            try {
+                backend.startCapture(sampleRate, channels, frameDurationMs = frameDurationMs).collect { pcmFrame ->
+                    lastRmsDbfs = computeRmsDbfs(pcmFrame)
+                    val currentSession = activeSession ?: return@collect
+                    val useOpus = preferOpus && currentSession.peerCaps.contains(OpusAudioCodec.CODEC_ID)
+                    val payload = if (useOpus) codec.encodePcmBytes(pcmFrame) else pcmFrame
+                    val kind = if (useOpus) FrameKinds.AUDIO_OPUS else FrameKinds.DEFAULT
+                    lastCodecTag = if (useOpus) OpusAudioCodec.CODEC_ID else Pcm16AudioCodec.CODEC_ID
+                    txWireBytesThisSec.addAndGet(payload.size.toLong())
+
+                    val frame = Frame(
+                        channel = Channels.PHONE_AUDIO,
+                        kind = kind,
+                        flags = 0,
+                        timestampUs = System.nanoTime() / 1_000L,
+                        payload = payload
                     )
+                    currentSession.sendFrame(frame)
+                    framesSentThisSec.incrementAndGet()
+                    totalFramesSent.incrementAndGet()
                 }
+            } catch (_: CancellationException) {
+                // normal stop
+            } catch (t: Throwable) {
+                logBuffer.e(TAG, "PhoneAudio capture loop failed", t)
+                transition(FeatureState.Error(t.message ?: "PhoneAudio capture failed"))
+            }
+        }
+
+        statsJob?.cancel()
+        statsJob = scope.launch {
+            while (isActive) {
+                delay(1_000L)
+                val fps = framesSentThisSec.getAndSet(0L)
+                val total = totalFramesSent.get()
+                val wireBytes = txWireBytesThisSec.getAndSet(0L)
+                val kbps = wireBytes * 8.0 / 1000.0
+                val rms = lastRmsDbfs
+                val bar = formatLevelBar(rms)
+                val xport = if (activeSession?.isUdpActive == true) "udp" else "tcp"
+                logBuffer.i(
+                    TAG,
+                    String.format(
+                        Locale.US,
+                        "PhoneAudio(tx %s/%s %.1fkbps %dms): fps=%d total=%d rms=%.1fdBFS %s",
+                        lastCodecTag,
+                        xport,
+                        kbps,
+                        currentFrameDurationMs,
+                        fps,
+                        total,
+                        rms,
+                        bar
+                    )
+                )
             }
         }
     }

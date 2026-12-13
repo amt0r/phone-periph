@@ -50,7 +50,8 @@ data class AirMouseDebugState(
     val txPps: Int = 0,
     val mapping: AxisMapping = AxisMapping(),
     val sensitivity: Double = SettingsDocument.DEFAULT_MOUSE_SENSITIVITY,
-    val deadzone: Double = SettingsDocument.DEFAULT_MOUSE_DEADZONE
+    val deadzone: Double = SettingsDocument.DEFAULT_MOUSE_DEADZONE,
+    val pollIntervalMs: Int = SettingsDocument.DEFAULT_MOUSE_POLL_INTERVAL_MS
 )
 
 /**
@@ -85,6 +86,7 @@ class MouseFeature @Inject constructor(
     @Volatile private var lastSentButtonsMask: Int = 0
     @Volatile private var sensitivity: Double = SettingsDocument.DEFAULT_MOUSE_SENSITIVITY
     @Volatile private var deadzone: Double = SettingsDocument.DEFAULT_MOUSE_DEADZONE
+    @Volatile private var pollIntervalMs: Int = SettingsDocument.DEFAULT_MOUSE_POLL_INTERVAL_MS
     @Volatile private var mapping: AxisMapping = _debugState.value.mapping
     @Volatile private var lastDebugPublishNs: Long = 0L
 
@@ -98,13 +100,24 @@ class MouseFeature @Inject constructor(
     private var statsJob: Job? = null
 
     fun updateSensitivityAndDeadzone(newSensitivity: Double, newDeadzone: Double) {
+        updateSettings(newSensitivity, newDeadzone, pollIntervalMs)
+    }
+
+    fun updateSettings(newSensitivity: Double, newDeadzone: Double, newPollIntervalMs: Int) {
         val clampedSens = newSensitivity.coerceIn(0.05, 20.0)
         val clampedDeadzone = newDeadzone.coerceIn(0.0, 1.0)
+        val clampedPollMs = newPollIntervalMs.coerceIn(
+            SettingsDocument.MIN_MOUSE_POLL_INTERVAL_MS,
+            SettingsDocument.MAX_MOUSE_POLL_INTERVAL_MS
+        )
         sensitivity = clampedSens
         deadzone = clampedDeadzone
+        pollIntervalMs = clampedPollMs
+        coalescer.setMinIntervalMs(clampedPollMs)
         _debugState.value = _debugState.value.copy(
             sensitivity = clampedSens,
-            deadzone = clampedDeadzone
+            deadzone = clampedDeadzone,
+            pollIntervalMs = clampedPollMs
         )
     }
 

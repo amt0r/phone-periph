@@ -5,12 +5,13 @@ using PhonePeriph.Protocol;
 namespace PhonePeriph.Agent.Audio;
 
 /// <summary>
-/// RFC 6716 Opus codec powered by Concentus (pure C#, 20 ms frames at 48 kHz).
+/// RFC 6716 Opus codec powered by Concentus (pure C#, 10/20/40 ms frames at 48 kHz).
 /// </summary>
 public sealed class OpusAudioCodec : IAudioCodec, IDisposable
 {
     public const string CodecId = "opus";
     public const int MaxOpusPacketBytes = 1275;
+    private const int MaxDecodeSamplesPerChannel = 2880; // 60 ms at 48 kHz
 
     private readonly object _encodeGate = new();
     private readonly object _decodeGate = new();
@@ -23,7 +24,8 @@ public sealed class OpusAudioCodec : IAudioCodec, IDisposable
 
     public int SampleRate { get; }
     public int Channels { get; }
-    public int Bitrate { get; }
+    public int Bitrate { get; private set; }
+    public int FrameDurationMs { get; }
     public int PcmFrameBytes => _frameSizePerChannel * Channels * 2;
     public string Id => CodecId;
 
@@ -32,7 +34,9 @@ public sealed class OpusAudioCodec : IAudioCodec, IDisposable
         int channels = 2,
         int bitrate = 96000,
         OpusApplication application = OpusApplication.OPUS_APPLICATION_AUDIO,
-        int complexity = 5)
+        int complexity = 5,
+        int frameDurationMs = ProtocolConstants.AudioFrameDurationMs,
+        bool useInbandFec = true)
     {
         if (sampleRate != 48000)
         {
@@ -42,30 +46,55 @@ public sealed class OpusAudioCodec : IAudioCodec, IDisposable
         {
             throw new ArgumentOutOfRangeException(nameof(channels), "channels must be 1 or 2");
         }
+        if (frameDurationMs is not (10 or 20 or 40))
+        {
+            throw new ArgumentOutOfRangeException(nameof(frameDurationMs), "frameDurationMs must be 10, 20, or 40");
+        }
 
         SampleRate = sampleRate;
         Channels = channels;
         Bitrate = bitrate;
-        _frameSizePerChannel = (sampleRate * ProtocolConstants.AudioFrameDurationMs) / 1000; // 960
+        FrameDurationMs = frameDurationMs;
+        _frameSizePerChannel = (sampleRate * frameDurationMs) / 1000;
 
         _encoder = OpusCodecFactory.CreateEncoder(sampleRate, channels, application);
         _encoder.Bitrate = bitrate;
-        _encoder.Complexity = complexity;
-        _encoder.UseInbandFEC = true;
-        _encoder.PacketLossPercent = 2;
+        _encoder.Complexity = Math.Clamp(complexity, 0, 10);
+        _encoder.UseInbandFEC = useInbandFec;
+        _encoder.PacketLossPercent = useInbandFec ? 2 : 0;
 
         _decoder = OpusCodecFactory.CreateDecoder(sampleRate, channels);
 
         _encodeShorts = new short[_frameSizePerChannel * channels];
         _encodeBytes = new byte[MaxOpusPacketBytes];
-        _decodeShorts = new short[_frameSizePerChannel * channels];
+        _decodeShorts = new short[MaxDecodeSamplesPerChannel * channels];
     }
 
-    public static OpusAudioCodec CreateForMic() =>
-        new(48000, 1, 32000, OpusApplication.OPUS_APPLICATION_VOIP, complexity: 5);
+    public static OpusAudioCodec CreateForMic(
+        int frameDurationMs = ProtocolConstants.AudioFrameDurationMs,
+        int bitrate = 32000,
+        int complexity = 5,
+        bool useInbandFec = true) =>
+        new(48000, 1, bitrate, OpusApplication.OPUS_APPLICATION_VOIP, complexity, frameDurationMs, useInbandFec);
 
-    public static OpusAudioCodec CreateForStereoAudio() =>
-        new(48000, 2, 96000, OpusApplication.OPUS_APPLICATION_AUDIO, complexity: 5);
+    public static OpusAudioCodec CreateForStereoAudio(
+        int frameDurationMs = ProtocolConstants.AudioFrameDurationMs,
+        int bitrate = 96000,
+        int complexity = 5,
+        bool useInbandFec = true) =>
+        new(48000, 2, bitrate, OpusApplication.OPUS_APPLICATION_AUDIO, complexity, frameDurationMs, useInbandFec);
+
+    public void UpdateEncoderConfig(int bitrate, int complexity, bool useInbandFec)
+    {
+        lock (_encodeGate)
+        {
+            Bitrate = bitrate;
+            _encoder.Bitrate = bitrate;
+            _encoder.Complexity = Math.Clamp(complexity, 0, 10);
+            _encoder.UseInbandFEC = useInbandFec;
+            _encoder.PacketLossPercent = useInbandFec ? 2 : 0;
+        }
+    }
 
     public byte[] Encode(ReadOnlySpan<short> pcm16)
     {
@@ -103,7 +132,7 @@ public sealed class OpusAudioCodec : IAudioCodec, IDisposable
     {
         lock (_decodeGate)
         {
-            int decodedPerChannel = _decoder.Decode(payload, _decodeShorts, _frameSizePerChannel, false);
+            int decodedPerChannel = _decoder.Decode(payload, _decodeShorts, MaxDecodeSamplesPerChannel, false);
             int totalSamples = decodedPerChannel * Channels;
             return _decodeShorts.AsSpan(0, totalSamples).ToArray();
         }
@@ -113,7 +142,7 @@ public sealed class OpusAudioCodec : IAudioCodec, IDisposable
     {
         lock (_decodeGate)
         {
-            int decodedPerChannel = _decoder.Decode(opusPayload, _decodeShorts, _frameSizePerChannel, false);
+            int decodedPerChannel = _decoder.Decode(opusPayload, _decodeShorts, MaxDecodeSamplesPerChannel, false);
             int totalSamples = decodedPerChannel * Channels;
             byte[] pcmBytes = new byte[totalSamples * 2];
             Pcm16AudioCodec.Pcm16ToBytes(_decodeShorts.AsSpan(0, totalSamples), pcmBytes);

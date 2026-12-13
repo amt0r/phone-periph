@@ -19,6 +19,13 @@ public sealed class VbCableSink : IVirtualMicSink
     private WasapiOut? _wasapiOut;
     private BufferedWaveProvider? _buffer;
     private string _configuredName = "CABLE Input";
+    private int _wasapiLatencyMs = 40;
+
+    public int WasapiLatencyMs
+    {
+        get => Volatile.Read(ref _wasapiLatencyMs);
+        set => Volatile.Write(ref _wasapiLatencyMs, Math.Clamp(value, 20, 60));
+    }
 
     public VbCableSink(AgentConfigStore configStore, ILogger<VbCableSink> logger)
     {
@@ -56,7 +63,8 @@ public sealed class VbCableSink : IVirtualMicSink
             ReadFully = true
         };
 
-        var wasapiOut = new WasapiOut(device, AudioClientShareMode.Shared, useEventSync: true, latency: 40);
+        int latencyMs = WasapiLatencyMs;
+        var wasapiOut = new WasapiOut(device, AudioClientShareMode.Shared, useEventSync: true, latency: latencyMs);
         try
         {
             wasapiOut.Init(bufferedProvider);

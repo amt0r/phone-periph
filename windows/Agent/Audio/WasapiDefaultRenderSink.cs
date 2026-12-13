@@ -27,6 +27,13 @@ public sealed class WasapiDefaultRenderSink : IPhoneAudioRenderSink, IDisposable
     private int _channels = 2;
     private volatile bool _isOpen;
     private bool _disposed;
+    private int _wasapiLatencyMs = 40;
+
+    public int WasapiLatencyMs
+    {
+        get => Volatile.Read(ref _wasapiLatencyMs);
+        set => Volatile.Write(ref _wasapiLatencyMs, Math.Clamp(value, 20, 60));
+    }
 
     public WasapiDefaultRenderSink(ILogger<WasapiDefaultRenderSink> logger)
     {
@@ -145,7 +152,8 @@ public sealed class WasapiDefaultRenderSink : IPhoneAudioRenderSink, IDisposable
             ReadFully = true
         };
 
-        var wasapiOut = new WasapiOut(device, AudioClientShareMode.Shared, useEventSync: true, latency: 40);
+        int latencyMs = WasapiLatencyMs;
+        var wasapiOut = new WasapiOut(device, AudioClientShareMode.Shared, useEventSync: true, latency: latencyMs);
         try
         {
             wasapiOut.PlaybackStopped += OnPlaybackStopped;

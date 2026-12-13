@@ -253,4 +253,40 @@ class ProtocolSessionTest {
         assertFalse(authB.await())
         assertTrue(sB.state.value is SessionState.Closed)
     }
+
+    @Test
+    fun peerAdmissionValidatorRejectsBeforeAuthOkWithBusyReason() = runBlocking {
+        val secret = AuthHelper.generateSecret()
+        val (tA, tB) = createPipePair()
+
+        val initiator = ProtocolSession(
+            transport = tA,
+            role = SessionRole.INITIATOR,
+            localDeviceId = "phone-2",
+            localDeviceName = "Pixel 8",
+            secretBytes = secret,
+            handshakeTimeoutMs = 2_000L
+        )
+        val responder = ProtocolSession(
+            transport = tB,
+            role = SessionRole.RESPONDER,
+            localDeviceId = "pc-1",
+            localDeviceName = "PC",
+            secretBytes = secret,
+            handshakeTimeoutMs = 2_000L,
+            peerAdmissionValidator = { peerId, _ ->
+                if (peerId == "phone-2") ProtocolConstants.formatBusyAuthFailReason("OnePlus 11") else null
+            }
+        )
+
+        val authA = async { initiator.startAndAuthenticate() }
+        val authB = async { responder.startAndAuthenticate() }
+
+        assertFalse(authA.await())
+        assertFalse(authB.await())
+        assertEquals("busy:OnePlus 11", responder.localAuthRejectReason)
+        assertEquals("busy:OnePlus 11", initiator.peerAuthFailReason)
+        assertTrue(initiator.state.value is SessionState.Closed)
+        assertTrue(responder.state.value is SessionState.Closed)
+    }
 }

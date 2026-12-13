@@ -259,4 +259,266 @@ public sealed class TlsAndReverseConnectionTests : IDisposable
             await cm.StopAsync();
         }
     }
+
+    [Fact]
+    public async Task ConnectionManager_ReverseTlsListener_RejectsSecondPhoneWhileFirstConnected_WithoutRateLimiting_AndAcceptsAfterDisconnect()
+    {
+        var paths = new AgentPaths(_tempDir);
+        var store = new AgentConfigStore(paths, NullLogger<AgentConfigStore>.Instance);
+        var cfg = await store.LoadOrCreateAsync();
+        byte[] secret = AuthHelper.DecodeSecretBase64(cfg.Secret);
+
+        using var certMgr = new TlsCertificateManager(paths, NullLogger<TlsCertificateManager>.Instance);
+        string fp = certMgr.GetFingerprintSha256Hex(cfg.DeviceId);
+
+        var tracker = new TrackingFeature();
+        var registry = new FeatureRegistry([tracker], NullLogger<FeatureRegistry>.Instance);
+        using var netMonitor = new NoopNetworkChangeMonitor();
+
+        var cm = new ConnectionManager(
+            store,
+            registry,
+            () => new TcpTransport(),
+            [],
+            netMonitor,
+            NullLoggerFactory.Instance,
+            enableReverseListener: true,
+            listenPortOverride: 0,
+            enableUdpMedia: false,
+            enableWakeBeacon: false,
+            certManager: certMgr);
+
+        var firstConnected = new TaskCompletionSource<ConnectionStatus>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondConnected = new TaskCompletionSource<ConnectionStatus>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int connectedCount = 0;
+        cm.StatusChanged += st =>
+        {
+            if (st.State == ConnectionState.Connected)
+            {
+                int n = Interlocked.Increment(ref connectedCount);
+                if (n == 1) firstConnected.TrySetResult(st);
+                else if (n == 2) secondConnected.TrySetResult(st);
+            }
+        };
+
+        cm.Start();
+        try
+        {
+            int port = 0;
+            for (int i = 0; i < 50 && (port = cm.ActiveListenPort ?? 0) == 0; i++)
+            {
+                await Task.Delay(20);
+            }
+            Assert.True(port > 0);
+
+            // Phone 1 connects and stays active
+            using var phoneTransport1 = new TlsTcpTransport(fp);
+            await phoneTransport1.OpenAsync(new Endpoint("127.0.0.1", port, "tls"));
+            await using var phoneSession1 = new ProtocolSession(
+                phoneTransport1, SessionRole.Initiator, "phone-1", "OnePlus11", secret, NullLogger.Instance, enableUdpMedia: false);
+            Assert.True(await phoneSession1.StartAndAuthenticateAsync());
+            await firstConnected.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            // Phone 2 tries 6 times (more than the 5-failure IP rate limit threshold):
+            // all 6 must receive AuthFail("busy:OnePlus11") instead of IP ban, and Phone 1 must stay connected.
+            for (int attempt = 0; attempt < 6; attempt++)
+            {
+                using var phoneTransport2 = new TlsTcpTransport(fp);
+                await phoneTransport2.OpenAsync(new Endpoint("127.0.0.1", port, "tls"));
+                await using var phoneSession2 = new ProtocolSession(
+                    phoneTransport2, SessionRole.Initiator, "phone-2", "Pixel8", secret, NullLogger.Instance, enableUdpMedia: false);
+                Assert.False(await phoneSession2.StartAndAuthenticateAsync());
+                Assert.Equal("busy:OnePlus11", phoneSession2.PeerAuthFailReason);
+            }
+
+            Assert.Equal(SessionStatus.Authenticated, phoneSession1.State.Status);
+            Assert.Equal(1, tracker.StartCount);
+            Assert.Equal(0, tracker.StopCount);
+            Assert.Single(cm.WaitingPeers);
+            Assert.Equal("phone-2", cm.WaitingPeers[0].DeviceId);
+
+            // Disconnect Phone 1 cleanly; Phone 2 should now be admitted immediately (no IP block)
+            await phoneSession1.SendByeAndCloseAsync("user_disconnect");
+            for (int i = 0; i < 50 && cm.Status.State != ConnectionState.Idle; i++)
+            {
+                await Task.Delay(20);
+            }
+
+            using var phoneTransport2After = new TlsTcpTransport(fp);
+            await phoneTransport2After.OpenAsync(new Endpoint("127.0.0.1", port, "tls"));
+            await using var phoneSession2After = new ProtocolSession(
+                phoneTransport2After, SessionRole.Initiator, "phone-2", "Pixel8", secret, NullLogger.Instance, enableUdpMedia: false);
+            Assert.True(await phoneSession2After.StartAndAuthenticateAsync());
+
+            var st2 = await secondConnected.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal("Pixel8", st2.PeerName);
+            Assert.Empty(cm.WaitingPeers);
+        }
+        finally
+        {
+            await cm.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task ConnectionManager_ReverseTlsListener_SwitchToWaitingPhone_DisconnectsFirstAndAcceptsTarget()
+    {
+        var paths = new AgentPaths(_tempDir);
+        var store = new AgentConfigStore(paths, NullLogger<AgentConfigStore>.Instance);
+        var cfg = await store.LoadOrCreateAsync();
+        byte[] secret = AuthHelper.DecodeSecretBase64(cfg.Secret);
+
+        using var certMgr = new TlsCertificateManager(paths, NullLogger<TlsCertificateManager>.Instance);
+        string fp = certMgr.GetFingerprintSha256Hex(cfg.DeviceId);
+
+        var tracker = new TrackingFeature();
+        var registry = new FeatureRegistry([tracker], NullLogger<FeatureRegistry>.Instance);
+        using var netMonitor = new NoopNetworkChangeMonitor();
+
+        var cm = new ConnectionManager(
+            store,
+            registry,
+            () => new TcpTransport(),
+            [],
+            netMonitor,
+            NullLoggerFactory.Instance,
+            enableReverseListener: true,
+            listenPortOverride: 0,
+            enableUdpMedia: false,
+            enableWakeBeacon: false,
+            certManager: certMgr);
+
+        var firstConnected = new TaskCompletionSource<ConnectionStatus>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondConnected = new TaskCompletionSource<ConnectionStatus>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int connectedCount = 0;
+        cm.StatusChanged += st =>
+        {
+            if (st.State == ConnectionState.Connected)
+            {
+                int n = Interlocked.Increment(ref connectedCount);
+                if (n == 1) firstConnected.TrySetResult(st);
+                else if (n == 2) secondConnected.TrySetResult(st);
+            }
+        };
+
+        cm.Start();
+        try
+        {
+            int port = 0;
+            for (int i = 0; i < 50 && (port = cm.ActiveListenPort ?? 0) == 0; i++)
+            {
+                await Task.Delay(20);
+            }
+            Assert.True(port > 0);
+
+            // Phone 1 connects
+            using var phoneTransport1 = new TlsTcpTransport(fp);
+            await phoneTransport1.OpenAsync(new Endpoint("127.0.0.1", port, "tls"));
+            await using var phoneSession1 = new ProtocolSession(
+                phoneTransport1, SessionRole.Initiator, "phone-1", "OnePlus11", secret, NullLogger.Instance, enableUdpMedia: false);
+            Assert.True(await phoneSession1.StartAndAuthenticateAsync());
+            await firstConnected.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            // Phone 2 tries and is recorded as waiting
+            using var phoneTransport2 = new TlsTcpTransport(fp);
+            await phoneTransport2.OpenAsync(new Endpoint("127.0.0.1", port, "tls"));
+            await using var phoneSession2 = new ProtocolSession(
+                phoneTransport2, SessionRole.Initiator, "phone-2", "Pixel8", secret, NullLogger.Instance, enableUdpMedia: false);
+            Assert.False(await phoneSession2.StartAndAuthenticateAsync());
+            Assert.Single(cm.WaitingPeers);
+
+            // PC initiates switch to Phone 2
+            Assert.True(await cm.SwitchToPeerAsync("phone-2"));
+            await phoneSession1.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal("peer_bye:switched_to_other_device", phoneSession1.State.Reason);
+
+            // While reservation is active, Phone 1 racing back MUST be rejected with busy:Pixel8
+            using var phone1RetryTransport = new TlsTcpTransport(fp);
+            await phone1RetryTransport.OpenAsync(new Endpoint("127.0.0.1", port, "tls"));
+            await using var phone1RetrySession = new ProtocolSession(
+                phone1RetryTransport, SessionRole.Initiator, "phone-1", "OnePlus11", secret, NullLogger.Instance, enableUdpMedia: false);
+            Assert.False(await phone1RetrySession.StartAndAuthenticateAsync());
+            Assert.Equal("busy:Pixel8", phone1RetrySession.PeerAuthFailReason);
+
+            // Target Phone 2 connects and takes over cleanly
+            using var phone2TakeoverTransport = new TlsTcpTransport(fp);
+            await phone2TakeoverTransport.OpenAsync(new Endpoint("127.0.0.1", port, "tls"));
+            await using var phone2TakeoverSession = new ProtocolSession(
+                phone2TakeoverTransport, SessionRole.Initiator, "phone-2", "Pixel8", secret, NullLogger.Instance, enableUdpMedia: false);
+            Assert.True(await phone2TakeoverSession.StartAndAuthenticateAsync());
+
+            var st2 = await secondConnected.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal("Pixel8", st2.PeerName);
+            var waiting = Assert.Single(cm.WaitingPeers);
+            Assert.Equal("phone-1", waiting.DeviceId);
+        }
+        finally
+        {
+            await cm.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task ConnectionManager_StopAsync_SendsPcShutdownByeToConnectedPhone()
+    {
+        var paths = new AgentPaths(_tempDir);
+        var store = new AgentConfigStore(paths, NullLogger<AgentConfigStore>.Instance);
+        var cfg = await store.LoadOrCreateAsync();
+        byte[] secret = AuthHelper.DecodeSecretBase64(cfg.Secret);
+
+        using var certMgr = new TlsCertificateManager(paths, NullLogger<TlsCertificateManager>.Instance);
+        string fp = certMgr.GetFingerprintSha256Hex(cfg.DeviceId);
+
+        var tracker = new TrackingFeature();
+        var registry = new FeatureRegistry([tracker], NullLogger<FeatureRegistry>.Instance);
+        using var netMonitor = new NoopNetworkChangeMonitor();
+
+        var cm = new ConnectionManager(
+            store,
+            registry,
+            () => new TcpTransport(),
+            [],
+            netMonitor,
+            NullLoggerFactory.Instance,
+            enableReverseListener: true,
+            listenPortOverride: 0,
+            enableUdpMedia: false,
+            enableWakeBeacon: false,
+            certManager: certMgr);
+
+        var connectedTcs = new TaskCompletionSource<ConnectionStatus>(TaskCreationOptions.RunContinuationsAsynchronously);
+        cm.StatusChanged += st =>
+        {
+            if (st.State == ConnectionState.Connected)
+                connectedTcs.TrySetResult(st);
+        };
+
+        cm.Start();
+        try
+        {
+            int port = 0;
+            for (int i = 0; i < 50 && (port = cm.ActiveListenPort ?? 0) == 0; i++)
+            {
+                await Task.Delay(20);
+            }
+            Assert.True(port > 0);
+
+            using var phoneTransport = new TlsTcpTransport(fp);
+            await phoneTransport.OpenAsync(new Endpoint("127.0.0.1", port, "tls"));
+            await using var phoneSession = new ProtocolSession(
+                phoneTransport, SessionRole.Initiator, "phone-1", "OnePlus11", secret, NullLogger.Instance, enableUdpMedia: false);
+            Assert.True(await phoneSession.StartAndAuthenticateAsync());
+            await connectedTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            await cm.StopAsync();
+
+            await phoneSession.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(SessionStatus.Closed, phoneSession.State.Status);
+            Assert.Equal("peer_bye:pc_shutdown", phoneSession.State.Reason);
+        }
+        finally
+        {
+            await cm.StopAsync();
+        }
+    }
 }

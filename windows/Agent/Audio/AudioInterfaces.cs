@@ -37,6 +37,8 @@ public interface ILoopbackSource
     event Action<ReadOnlyMemory<byte>>? FrameAvailable;
 
     Task StartAsync(int sampleRate, int channels, CancellationToken ct = default);
+    Task StartAsync(int sampleRate, int channels, int frameDurationMs, CancellationToken ct = default) =>
+        StartAsync(sampleRate, channels, ct);
     Task StopAsync(CancellationToken ct = default);
 }
 

@@ -13,9 +13,14 @@ namespace PhonePeriph.Agent.Tests;
 
 public sealed class OpusAndUdpTests
 {
-    private static byte[] GenerateSinePcm16(int sampleRate, int channels, double freqHz, int frameIndex)
+    private static byte[] GenerateSinePcm16(
+        int sampleRate,
+        int channels,
+        double freqHz,
+        int frameIndex,
+        int frameDurationMs = ProtocolConstants.AudioFrameDurationMs)
     {
-        int samplesPerChannel = (sampleRate * ProtocolConstants.AudioFrameDurationMs) / 1000;
+        int samplesPerChannel = (sampleRate * frameDurationMs) / 1000;
         short[] shorts = new short[samplesPerChannel * channels];
         for (int i = 0; i < samplesPerChannel; i++)
         {
@@ -66,6 +71,37 @@ public sealed class OpusAndUdpTests
         Assert.True(totalStereoOpusBytes < 3840 * 10 / 8);
         var (_, stereoDbfs) = AudioLevelMeter.ComputeRmsDbfs(decodedStereoLast);
         Assert.True(stereoDbfs > -15.0, $"Expected audible stereo sine RMS > -15 dBFS, got {stereoDbfs:F1}");
+    }
+
+    [Fact]
+    public void OpusAudioCodec_Supports10msAnd40msFramingLiveConfigUpdateAndCrossDurationDecode()
+    {
+        foreach (int frameMs in new[] { 10, 40 })
+        {
+            int expectedBytes = (48000 * frameMs / 1000) * 2 * 2;
+            using var codec = OpusAudioCodec.CreateForStereoAudio(frameMs, 128000, 8, useInbandFec: false);
+            codec.UpdateEncoderConfig(256000, 10, useInbandFec: true);
+
+            byte[] lastDecoded = Array.Empty<byte>();
+            for (int f = 0; f < 6; f++)
+            {
+                byte[] pcm = GenerateSinePcm16(48000, 2, 440.0, f, frameMs);
+                Assert.Equal(expectedBytes, pcm.Length);
+                byte[] encoded = codec.EncodePcmBytes(pcm);
+                lastDecoded = codec.DecodeToPcmBytes(encoded);
+                Assert.Equal(expectedBytes, lastDecoded.Length);
+            }
+            var (_, dbfs) = AudioLevelMeter.ComputeRmsDbfs(lastDecoded);
+            Assert.True(dbfs > -15.0, $"Expected audible RMS for {frameMs}ms frame, got {dbfs:F1}");
+        }
+
+        using var dec20 = OpusAudioCodec.CreateForStereoAudio(frameDurationMs: 20);
+        using var enc10 = OpusAudioCodec.CreateForStereoAudio(frameDurationMs: 10);
+        using var enc40 = OpusAudioCodec.CreateForStereoAudio(frameDurationMs: 40);
+        byte[] pkt10 = enc10.EncodePcmBytes(GenerateSinePcm16(48000, 2, 440.0, 0, 10));
+        byte[] pkt40 = enc40.EncodePcmBytes(GenerateSinePcm16(48000, 2, 440.0, 0, 40));
+        Assert.Equal(1920, dec20.DecodeToPcmBytes(pkt10).Length);
+        Assert.Equal(7680, dec20.DecodeToPcmBytes(pkt40).Length);
     }
 
     [Fact]
@@ -140,6 +176,7 @@ public sealed class OpusAndUdpTests
             Assert.True(responder.IsUdpActive, "Responder UDP should become ready via probe/ack");
 
             var rxMic = new TaskCompletionSource<Frame>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var rxMicTcp = new TaskCompletionSource<Frame>(TaskCreationOptions.RunContinuationsAsynchronously);
             var rxMouseMove = new TaskCompletionSource<Frame>(TaskCreationOptions.RunContinuationsAsynchronously);
             var rxMouseButton = new TaskCompletionSource<Frame>(TaskCreationOptions.RunContinuationsAsynchronously);
             var rxKeyboard = new TaskCompletionSource<Frame>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -149,7 +186,8 @@ public sealed class OpusAndUdpTests
             {
                 await foreach (var f in responder.IncomingFramesAsync(Channels.Mic, subCts.Token))
                 {
-                    rxMic.TrySetResult(f);
+                    if (f.TimestampUs == 2001) rxMicTcp.TrySetResult(f);
+                    else rxMic.TrySetResult(f);
                 }
             });
             _ = Task.Run(async () =>
@@ -187,6 +225,16 @@ public sealed class OpusAndUdpTests
 
             var kbFrame = await rxKeyboard.Task.WaitAsync(TimeSpan.FromSeconds(3));
             Assert.Equal(new KeyboardEvent.Text("hi"), KeyboardEvent.Decode(kbFrame.Payload));
+
+            // Toggling PreferUdpMedia = false disables UDP fast-path live and sends over TLS TCP; toggling back restores UDP.
+            initiator.PreferUdpMedia = false;
+            Assert.False(initiator.IsUdpActive);
+            await initiator.SendFrameAsync(new Frame(Channels.Mic, FrameKinds.AudioOpus, 0, 2001, opusPayload));
+            var tcpMicFrame = await rxMicTcp.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.Equal(2001UL, tcpMicFrame.TimestampUs);
+
+            initiator.PreferUdpMedia = true;
+            Assert.True(initiator.IsUdpActive);
         }
         finally
         {

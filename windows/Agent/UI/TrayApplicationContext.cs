@@ -93,6 +93,12 @@ public sealed class TrayApplicationContext : ApplicationContext
         _phoneAudioToggleItem = new ToolStripMenuItem("Phone Audio", null, (_, _) => ToggleFeature(PhoneAudioFeature.FeatureId));
         _phoneAudioStatusItem = new ToolStripMenuItem("  Local: Off | Remote: Off") { Enabled = false };
 
+        var presetMenu = new ToolStripMenuItem("Quality Preset");
+        presetMenu.DropDownItems.Add(new ToolStripMenuItem("Low Latency (10ms / 20ms JB)", null, (_, _) => ApplyPreset(SettingsPreset.LowLatency)));
+        presetMenu.DropDownItems.Add(new ToolStripMenuItem("Balanced (Default)", null, (_, _) => ApplyPreset(SettingsPreset.Balanced)));
+        presetMenu.DropDownItems.Add(new ToolStripMenuItem("High Quality (256kbps Opus)", null, (_, _) => ApplyPreset(SettingsPreset.HighQuality)));
+        presetMenu.DropDownItems.Add(new ToolStripMenuItem("Lossless (PCM16)", null, (_, _) => ApplyPreset(SettingsPreset.LosslessPcm16)));
+
         var openConfigItem = new ToolStripMenuItem("Open config folder", null, (_, _) => OpenConfigFolder());
         _autostartItem = new ToolStripMenuItem("Autostart", null, (_, _) => ToggleAutostart())
         {
@@ -115,6 +121,8 @@ public sealed class TrayApplicationContext : ApplicationContext
             _pcAudioStatusItem,
             _phoneAudioToggleItem,
             _phoneAudioStatusItem,
+            new ToolStripSeparator(),
+            presetMenu,
             new ToolStripSeparator(),
             openConfigItem,
             _autostartItem,
@@ -187,6 +195,21 @@ public sealed class TrayApplicationContext : ApplicationContext
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Failed toggling feature '{FeatureId}' from tray", featureId);
+            }
+        });
+    }
+
+    private void ApplyPreset(SettingsPreset preset)
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await _orchestrator.ApplyPresetAsync(preset).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed applying preset {Preset} from tray", preset);
             }
         });
     }

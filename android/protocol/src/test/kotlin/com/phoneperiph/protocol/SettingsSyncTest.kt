@@ -280,4 +280,81 @@ class SettingsSyncTest {
             roundtripped.contentDoc["keyboard"]!!.jsonObject["future"]!!.jsonPrimitive.boolean
         )
     }
+
+    @Test
+    fun audioTransportMouseExtendedSettings_normalizeClampPresetsAndPreserveUnknownFields() {
+        val raw = """
+            {
+              "version": 12,
+              "updatedBy": "phone-01",
+              "audio": {
+                "codec": "PCM16",
+                "frameDurationMs": 15,
+                "micBitrateKbps": 999,
+                "audioBitrateKbps": 10,
+                "opusComplexity": 99,
+                "opusFec": false,
+                "jitterTargetMs": 5,
+                "customAudio": "keep-audio"
+              },
+              "transport": {
+                "preferUdpMedia": false,
+                "customTransport": 123
+              },
+              "mouse": {
+                "sensitivity": 1.5,
+                "deadzone": 0.04,
+                "pollIntervalMs": 1
+              }
+            }
+        """.trimIndent()
+
+        val normalized = SettingsDocument.fromStorageJsonString(raw)
+        assertEquals("pcm16", normalized.audioCodec)
+        assertEquals(20, normalized.audioFrameDurationMs) // 15 -> fallback 20
+        assertEquals(128, normalized.micBitrateKbps) // clamped 16..128
+        assertEquals(32, normalized.audioBitrateKbps) // clamped 32..256
+        assertEquals(10, normalized.opusComplexity) // clamped 0..10
+        assertFalse(normalized.opusFec)
+        assertEquals(20, normalized.jitterTargetMs) // clamped 20..160
+        assertFalse(normalized.transportPreferUdpMedia)
+        assertEquals(4, normalized.mousePollIntervalMs) // clamped 4..32
+
+        val wireBytes = ControlJson.encode(normalized.toControlMessage())
+        val roundtripped = SettingsDocument.fromControlMessage(ControlJson.decode(wireBytes) as ControlMessage.Settings)
+        assertEquals("keep-audio", roundtripped.contentDoc["audio"]!!.jsonObject["customAudio"]!!.jsonPrimitive.content)
+        assertEquals(123, roundtripped.contentDoc["transport"]!!.jsonObject["customTransport"]!!.jsonPrimitive.content.toInt())
+
+        val lowLat = roundtripped.withPreset("pc-01", SettingsPreset.LOW_LATENCY)
+        assertEquals(13L, lowLat.version)
+        assertEquals("opus", lowLat.audioCodec)
+        assertEquals(10, lowLat.audioFrameDurationMs)
+        assertEquals(48, lowLat.micBitrateKbps)
+        assertEquals(128, lowLat.audioBitrateKbps)
+        assertEquals(5, lowLat.opusComplexity)
+        assertFalse(lowLat.opusFec)
+        assertEquals(20, lowLat.jitterTargetMs)
+        assertTrue(lowLat.transportPreferUdpMedia)
+        assertEquals(4, lowLat.mousePollIntervalMs)
+
+        val hq = lowLat.withPreset("pc-01", SettingsPreset.HIGH_QUALITY)
+        assertEquals("opus", hq.audioCodec)
+        assertEquals(20, hq.audioFrameDurationMs)
+        assertEquals(96, hq.micBitrateKbps)
+        assertEquals(256, hq.audioBitrateKbps)
+        assertEquals(10, hq.opusComplexity)
+        assertTrue(hq.opusFec)
+        assertEquals(60, hq.jitterTargetMs)
+        assertEquals(8, hq.mousePollIntervalMs)
+
+        val pcm = hq.withPreset("phone-01", SettingsPreset.LOSSLESS_PCM16)
+        assertEquals("pcm16", pcm.audioCodec)
+        assertEquals(40, pcm.jitterTargetMs)
+
+        val balanced = pcm.withPreset("phone-01", SettingsPreset.BALANCED)
+        assertEquals("opus", balanced.audioCodec)
+        assertEquals(32, balanced.micBitrateKbps)
+        assertEquals(96, balanced.audioBitrateKbps)
+        assertEquals(60, balanced.jitterTargetMs)
+    }
 }

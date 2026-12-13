@@ -26,7 +26,7 @@ interface SettingsStore {
 @Serializable
 data class LocalAppConfig(
     val host: String = "",
-    val autoStartOnBoot: Boolean = true,
+    val autoStartOnBoot: Boolean = false,
     val deviceId: String = "",
     val pcPort: Int = ProtocolConstants.DEFAULT_PC_TLS_PORT,
     val pcHosts: List<String> = emptyList(),
@@ -247,6 +247,20 @@ class LinkConfigRepository @Inject constructor(
             )
         }
         logBuffer.i(TAG, "Persisted host='${host.ifBlank { "<empty>" }}' secretLen=${secret.length} to Room")
+    }
+
+    suspend fun setAutoStartOnBoot(enabled: Boolean) {
+        val currentSettings = settingsStore.getSettings()
+        val parsed = runCatching {
+            jsonFormat.decodeFromString<LocalAppConfig>(currentSettings.json)
+        }.getOrDefault(LocalAppConfig())
+        if (parsed.autoStartOnBoot != enabled) {
+            settingsStore.saveSettings(
+                version = currentSettings.version + 1L,
+                json = jsonFormat.encodeToString(parsed.copy(autoStartOnBoot = enabled))
+            )
+            logBuffer.i(TAG, "Updated autoStartOnBoot=$enabled")
+        }
     }
 
     suspend fun getOrCreateDeviceId(): String {

@@ -13,7 +13,7 @@ Goal: PROVE what works on the real devices and MEASURE it. UI design is irreleva
 
 ## Hard constraints
 - Android: Kotlin, coroutines/Flow, Hilt, Room (KSP), Compose with default widgets. No ADB, no dependency on USB debugging, no root, no video/camera/screen capture.
-- Windows: C# .NET 8, WinForms tray app, NAudio. No kernel drivers. Virtual mic = VB-Cable installed manually by the user.
+- Windows: C# .NET 8, WinForms tray app, NAudio. No kernel drivers. Virtual mic = VB-Cable installed manually by the user. Any future Windows installer/packaging stage MUST configure inbound Windows Defender Firewall rules (`TCP 47801`, `UDP 47802`, `Private` profile) during elevated install and remove them on uninstall (see `docs/DECISIONS.md` D42 & D45).
 - No cloud, no accounts, no analytics.
 - Library versions and Android/Windows API behavior MUST be checked against official docs and current releases (use web search), not memory. Record non-obvious findings in docs/DECISIONS.md with a link.
 

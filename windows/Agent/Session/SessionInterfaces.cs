@@ -38,6 +38,7 @@ public interface ISession
     RttStats RttStats { get; }
     IReadOnlySet<string> PeerCaps => EmptyCaps;
     bool IsUdpActive => false;
+    bool PreferUdpMedia { get => true; set { } }
     string? TlsProtocol => null;
     event Action<SessionState>? StateChanged;
     event Action<RttStats>? RttStatsChanged;

@@ -24,11 +24,22 @@ public sealed class PhoneAudioFeature : IFeature
     private readonly IPhoneAudioRenderSink _renderSink;
     private readonly PcAudioFeature _pcAudioFeature;
     private readonly ILogger<PhoneAudioFeature> _logger;
-    private readonly AudioJitterBuffer _jitterBuffer = new(
-        frameBytes: FrameBytes,
-        frameDurationMs: FrameDurationMs,
-        targetMs: 60,
-        maxMs: 200);
+    private AudioJitterBuffer _jitterBuffer = CreateJitterBuffer(FrameDurationMs, SettingsDocument.DefaultJitterTargetMs);
+    private int _frameDurationMs = FrameDurationMs;
+    private int _jitterTargetMs = SettingsDocument.DefaultJitterTargetMs;
+
+    private static int ComputeFrameBytes(int frameDurationMs) =>
+        (SampleRate * frameDurationMs / 1000) * ChannelsCount * 2;
+
+    private static int ComputeMaxJitterMs(int targetMs, int frameDurationMs) =>
+        Math.Max(200, targetMs + Math.Max(80, frameDurationMs * 4));
+
+    private static AudioJitterBuffer CreateJitterBuffer(int frameDurationMs, int targetMs) =>
+        new(
+            frameBytes: ComputeFrameBytes(frameDurationMs),
+            frameDurationMs: frameDurationMs,
+            targetMs: targetMs,
+            maxMs: ComputeMaxJitterMs(targetMs, frameDurationMs));
 
     private readonly object _gate = new();
     private FeatureState _state = FeatureState.Off;
@@ -72,12 +83,110 @@ public sealed class PhoneAudioFeature : IFeature
 
     public event Action<FeatureState>? StateChanged;
 
+    public async Task UpdateAudioSettingsAsync(int frameDurationMs, int jitterTargetMs, CancellationToken ct = default)
+    {
+        int normalizedFrameMs = SettingsDocument.NormalizeFrameDurationMs(frameDurationMs);
+        int clampedJitterMs = Math.Clamp(jitterTargetMs, SettingsDocument.MinJitterTargetMs, SettingsDocument.MaxJitterTargetMs);
+
+        if (_renderSink is WasapiDefaultRenderSink renderSink)
+        {
+            renderSink.WasapiLatencyMs = clampedJitterMs <= 40 ? 20 : 40;
+        }
+
+        bool frameChanged;
+        bool jitterChanged;
+        bool wasActive;
+        CancellationTokenSource? oldPumpCts = null;
+        Task? oldPumpTask = null;
+        Task? oldStatsTask = null;
+        OpusAudioCodec? oldCodec = null;
+
+        lock (_gate)
+        {
+            frameChanged = _frameDurationMs != normalizedFrameMs;
+            jitterChanged = _jitterTargetMs != clampedJitterMs;
+            if (!frameChanged && !jitterChanged) return;
+
+            _frameDurationMs = normalizedFrameMs;
+            _jitterTargetMs = clampedJitterMs;
+            wasActive = _streamActive;
+
+            if (!frameChanged)
+            {
+                _jitterBuffer.Reconfigure(clampedJitterMs, ComputeMaxJitterMs(clampedJitterMs, normalizedFrameMs));
+                _logger.LogInformation("PhoneAudio jitter target reconfigured live: {TargetMs}ms", clampedJitterMs);
+                return;
+            }
+
+            if (!wasActive)
+            {
+                _jitterBuffer = CreateJitterBuffer(normalizedFrameMs, clampedJitterMs);
+                oldCodec = _opusCodec;
+                _opusCodec = null;
+            }
+            else
+            {
+                oldPumpCts = _runCts;
+                oldPumpTask = _pumpTask;
+                oldStatsTask = _statsTask;
+                oldCodec = _opusCodec;
+                _runCts = null;
+                _pumpTask = null;
+                _statsTask = null;
+                _opusCodec = null;
+            }
+        }
+
+        if (!wasActive)
+        {
+            oldCodec?.Dispose();
+            return;
+        }
+
+        if (oldPumpCts is not null)
+        {
+            oldPumpCts.Cancel();
+            var tasks = new[] { oldPumpTask, oldStatsTask }.Where(t => t is not null).Cast<Task>();
+            try { await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(2), ct).ConfigureAwait(false); } catch { /* ignore */ }
+            oldPumpCts.Dispose();
+        }
+        oldCodec?.Dispose();
+
+        AudioJitterBuffer nextJb = CreateJitterBuffer(normalizedFrameMs, clampedJitterMs);
+        OpusAudioCodec nextCodec = OpusAudioCodec.CreateForStereoAudio(frameDurationMs: normalizedFrameMs);
+        CancellationTokenSource newPumpCts;
+        lock (_gate)
+        {
+            if (!_streamActive)
+            {
+                nextCodec.Dispose();
+                return;
+            }
+            _jitterBuffer = nextJb;
+            _opusCodec = nextCodec;
+            newPumpCts = new CancellationTokenSource();
+            _runCts = newPumpCts;
+        }
+
+        _pumpTask = Task.Run(() => PlaybackPumpLoopAsync(normalizedFrameMs, nextJb, newPumpCts.Token), CancellationToken.None);
+        _statsTask = Task.Run(() => StatsLogLoopAsync(newPumpCts.Token), CancellationToken.None);
+        _logger.LogInformation("PhoneAudio hot-reconfigured: frameMs={FrameMs} targetJb={JitterMs}ms", normalizedFrameMs, clampedJitterMs);
+    }
+
     public async Task StartAsync(ISession session, CancellationToken ct = default)
     {
         await StopAsync(ct).ConfigureAwait(false);
 
         Transition(FeatureState.Starting);
-        _jitterBuffer.Reset();
+        int frameMs;
+        int jitterMs;
+        lock (_gate)
+        {
+            frameMs = _frameDurationMs;
+            jitterMs = _jitterTargetMs;
+        }
+        var jb = CreateJitterBuffer(frameMs, jitterMs);
+        _jitterBuffer = jb;
         _sinkOpened = false;
         Volatile.Write(ref _lastInputDbfs, AudioLevelMeter.MinDbfs);
         Interlocked.Exchange(ref _rxWireBytesThisSec, 0);
@@ -87,7 +196,7 @@ public sealed class PhoneAudioFeature : IFeature
 
         var runCts = new CancellationTokenSource();
         var sessionRxCts = new CancellationTokenSource();
-        var opusCodec = OpusAudioCodec.CreateForStereoAudio();
+        var opusCodec = OpusAudioCodec.CreateForStereoAudio(frameDurationMs: frameMs);
         lock (_gate)
         {
             _session = session;
@@ -100,7 +209,7 @@ public sealed class PhoneAudioFeature : IFeature
         Transition(FeatureState.Active, "ready");
 
         _rxTask = Task.Run(() => ReceiveAudioLoopAsync(session, sessionRxCts.Token), CancellationToken.None);
-        _pumpTask = Task.Run(() => PlaybackPumpLoopAsync(runCts.Token), CancellationToken.None);
+        _pumpTask = Task.Run(() => PlaybackPumpLoopAsync(frameMs, jb, runCts.Token), CancellationToken.None);
         _statsTask = Task.Run(() => StatsLogLoopAsync(runCts.Token), CancellationToken.None);
     }
 
@@ -229,10 +338,11 @@ public sealed class PhoneAudioFeature : IFeature
                     await EnsureSinkOpenedAsync(ct).ConfigureAwait(false);
                 }
 
+                var jb = Volatile.Read(ref _jitterBuffer);
                 bool isGap = (frame.Flags & ProtocolConstants.FlagGapOrSilence) != 0 && frame.Payload.Length == 0;
                 if (isGap)
                 {
-                    _jitterBuffer.Enqueue(ReadOnlySpan<byte>.Empty);
+                    jb.Enqueue(ReadOnlySpan<byte>.Empty);
                     Volatile.Write(ref _lastInputDbfs, AudioLevelMeter.MinDbfs);
                 }
                 else if (frame.Kind == FrameKinds.AudioOpus)
@@ -242,11 +352,12 @@ public sealed class PhoneAudioFeature : IFeature
                     try
                     {
                         byte[] pcm = codec.DecodeToPcmBytes(frame.Payload);
+                        if (pcm.Length != jb.FrameBytes) continue;
                         Interlocked.Add(ref _rxWireBytesThisSec, frame.Payload.Length);
                         _lastCodecTag = OpusAudioCodec.CodecId;
                         var (_, dbfs) = AudioLevelMeter.ComputeRmsDbfs(pcm);
                         Volatile.Write(ref _lastInputDbfs, dbfs);
-                        _jitterBuffer.Enqueue(pcm);
+                        jb.Enqueue(pcm);
                     }
                     catch (Exception ex)
                     {
@@ -255,11 +366,12 @@ public sealed class PhoneAudioFeature : IFeature
                 }
                 else if (frame.Kind == FrameKinds.Default)
                 {
+                    if (frame.Payload.Length != jb.FrameBytes) continue;
                     Interlocked.Add(ref _rxWireBytesThisSec, frame.Payload.Length);
                     _lastCodecTag = Pcm16AudioCodec.CodecId;
                     var (_, dbfs) = AudioLevelMeter.ComputeRmsDbfs(frame.Payload);
                     Volatile.Write(ref _lastInputDbfs, dbfs);
-                    _jitterBuffer.Enqueue(frame.Payload);
+                    jb.Enqueue(frame.Payload);
                 }
             }
         }
@@ -270,18 +382,18 @@ public sealed class PhoneAudioFeature : IFeature
         }
     }
 
-    private async Task PlaybackPumpLoopAsync(CancellationToken ct)
+    private async Task PlaybackPumpLoopAsync(int frameDurationMs, AudioJitterBuffer jb, CancellationToken ct)
     {
-        var playBuf = new byte[FrameBytes];
+        var playBuf = new byte[jb.FrameBytes];
         bool timerPeriodSet = timeBeginPeriod(1) == 0;
-        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(FrameDurationMs));
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(frameDurationMs));
 
         try
         {
             while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
             {
                 if (!_streamActive || !_sinkOpened) continue;
-                _jitterBuffer.Dequeue(playBuf);
+                jb.Dequeue(playBuf);
                 await _renderSink.WriteAsync(playBuf, ct).ConfigureAwait(false);
             }
         }
@@ -318,10 +430,11 @@ public sealed class PhoneAudioFeature : IFeature
                 string xport = session?.IsUdpActive == true ? "udp" : "tcp";
 
                 _logger.LogInformation(
-                    "PhoneAudio(rx {Codec}/{Xport} {Kbps:F1}kbps): depth={DepthMs}ms ({DepthFrames}f) rx={Rx} played={Played} underruns={Underruns} overruns={Overruns} dropped={Dropped} device='{Device}' rms={Dbfs:F1}dBFS {Bar}",
+                    "PhoneAudio(rx {Codec}/{Xport} {Kbps:F1}kbps {FrameMs}ms): depth={DepthMs}ms ({DepthFrames}f) rx={Rx} played={Played} underruns={Underruns} overruns={Overruns} dropped={Dropped} device='{Device}' rms={Dbfs:F1}dBFS {Bar}",
                     _lastCodecTag,
                     xport,
                     kbps,
+                    Volatile.Read(ref _frameDurationMs),
                     stats.DepthMs,
                     stats.DepthFrames,
                     stats.FramesReceived,

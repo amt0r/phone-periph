@@ -287,7 +287,7 @@
      - `phoneAudio`: **2 phone taps** (`Notification 2001` -> system `MediaProjection` consent dialog; **1 tap** if `MainActivity` is already open in foreground). When PC enables all 3 features at once from background, `pcAudio` starts in `0` clicks and `mic` + `phoneAudio` share **1 consolidated notification** (`id=2001`) followed by the single OS `MediaProjection` prompt.
 - **Sources:** [Android FGS While-in-Use Restrictions](https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start), [Android MediaProjection](https://developer.android.com/media/grow/media-projection).
 
-### D48. `CompanionDeviceManager` BLE PC Presence Auto-Connect Architecture & WinRT/API 36 Constraints
+### D48. `CompanionDeviceManager` BLE PC Presence Auto-Connect Architecture & WinRT/API 36 Constraints *(Superseded by D51)*
 - **Problem:** Requiring a manual Quick Settings tile tap before the phone connects adds friction when sitting down at the PC; we want Android to wake `LinkService` (`connectedDevice`) automatically when the PC Agent starts.
 - **Decision:**
   1. **Shared BLE Presence Constants (`ProtocolConstants`):** Define `BLE_PRESENCE_SERVICE_UUID` (`7b8f4c10-9a2e-4f3b-8c1d-5e6a7b8c9d01`), `BLE_MANUFACTURER_ID` (`0x1337`), and `BLE_PRESENCE_PAYLOAD` (`"PhonePeriph"`) across `PhonePeriph.Protocol` (`Windows`) and `:protocol` (`Kotlin`).
@@ -316,3 +316,24 @@
   3. **Immediate `Start service` Consent & `MainActivity` Visibility Suppression:** Launch missing `RECORD_AUDIO` / `MediaProjection` prompts immediately when tapping `Start service` in `MainActivity`, set `autoPromptedConsentForCurrentNeeds = true` inside `launchMediaProjectionConsent`, and pass `lifecycleState.isAtLeast(Lifecycle.State.STARTED)` to `setMainActivityResumed` to suppress notification `id=2001` while `MainActivity` is on screen.
   4. **Optional `SYSTEM_ALERT_WINDOW` Overlay Prompt (`OverlayActionPromptController`):** Display a compact `TYPE_APPLICATION_OVERLAY` card over other apps on `NeedsUserAction`, attempt a guarded `overlay_auto` launch to `QuickStartActivity`, and keep a `1-tap` fallback button with a `20 s` auto-dismiss timeout, plus an `Overlay` status/permission button in `MainActivity`.
 - **Sources:** [Android Background Activity Launch Restrictions](https://developer.android.com/guide/components/activities/background-starts), [Android FGS While-in-Use Restrictions](https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start).
+
+---
+
+### D51. Removal of BLE / `CompanionDeviceManager` Presence Auto-Connect
+- **Problem:** As recorded in [docs/SPIKES.md](SPIKES.md) S10 Test B, Windows BLE advertisements (`GattServiceProvider` / `BluetoothLEAdvertisementPublisher`) reported `Started (error=Success)` without transmitting observable over-the-air packets on tested adapters/drivers (`Realtek Bluetooth Adapter` `1.9.1051.3004`), so `CompanionDeviceManager` presence auto-connect did not trigger reliably and added unused UI, permissions, and WinRT coupling.
+- **Decision:** Remove BLE presence auto-connect across Windows, Android, and shared protocol modules:
+  - Remove `PcBleAdvertiser`, `CompanionPresenceManager`, `PhonePeriphCompanionService`, BLE constants (`BLE_PRESENCE_SERVICE_UUID`, `BLE_MANUFACTURER_ID`, `BLE_PRESENCE_PAYLOAD` / `BlePresenceServiceUuid`, `BleManufacturerId`, `BlePresencePayload`), CDM manifest feature/permissions/service, and the `Link PC BLE` / `BLE:` status UI.
+  - Revert `PhonePeriph.Agent.csproj` and `PhonePeriph.Agent.Tests.csproj` from `net8.0-windows10.0.19041.0` back to `net8.0-windows`.
+  - Rely on the 1-tap Quick Settings tile (`PhonePeriphTileService`), `MainActivity` **Start service**, optional `BootReceiver` start-on-boot, mDNS, and USB wake beacons for connection startup.
+
+---
+
+### D52. Synchronized Quality & Latency Tuning Settings (`audio`, `transport`, `mouse.pollIntervalMs`)
+- **Decision:** Extend `SettingsDocument` (`SettingsSync.kt` / `SettingsSync.cs`) with normalized, unknown-field-preserving sections for quality vs. latency tuning and 4 atomic presets (`LowLatency`, `Balanced`, `HighQuality`, `LosslessPcm16`):
+  - `audio`: `codec` (`"opus"` | `"pcm16"`), `frameDurationMs` (`10` | `20` | `40`), `micBitrateKbps` (`16..128`), `audioBitrateKbps` (`32..256`), `opusComplexity` (`0..10`), `opusFec` (`bool`), `jitterTargetMs` (`20..160`).
+  - `transport`: `preferUdpMedia` (`bool` — live toggles encrypted UDP vs. TLS TCP routing via `Session.preferUdpMedia` / `ISession.PreferUdpMedia`).
+  - `mouse`: `pollIntervalMs` (`4..32` — live updates `MousePacketCoalescer`).
+- **Hot Reconfiguration & `MediaProjection` Preservation:**
+  - `OpusAudioCodec` supports live `updateEncoderConfig` (bitrate, complexity, in-band FEC) and decodes up to `60 ms` (`2880` samples/channel) so 10/20/40 ms transitions never throw.
+  - `PcAudioJitterBuffer` / `AudioJitterBuffer` support live `Reconfigure(targetMs, maxMs)` without recreating the audio stream, and `VbCableSink` / `WasapiDefaultRenderSink` scale `WasapiLatencyMs` (`20 ms` when `jitterTargetMs <= 40`, `40 ms` otherwise).
+  - Changing `frameDurationMs` on Android `PhoneAudioFeature` restarts only the `AudioRecord` capture loop while preserving the active `MediaProjection` token and `FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION`. Receivers ignore transient mismatched-length frames during a hot frame-duration switch.

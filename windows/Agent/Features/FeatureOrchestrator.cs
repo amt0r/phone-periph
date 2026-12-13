@@ -162,6 +162,36 @@ public sealed class FeatureOrchestrator : IAsyncDisposable
     public Task SetMouseDeadzoneAsync(double deadzone, CancellationToken ct = default) =>
         UpdateSettingsAsync(b => b.MouseDeadzone = Math.Clamp(deadzone, 0.0, 1.0), ct);
 
+    public Task SetAudioCodecAsync(string codec, CancellationToken ct = default) =>
+        UpdateSettingsAsync(b => b.AudioCodec = SettingsDocument.NormalizeAudioCodec(codec), ct);
+
+    public Task SetAudioFrameDurationMsAsync(int frameDurationMs, CancellationToken ct = default) =>
+        UpdateSettingsAsync(b => b.AudioFrameDurationMs = SettingsDocument.NormalizeFrameDurationMs(frameDurationMs), ct);
+
+    public Task SetMicBitrateKbpsAsync(int bitrateKbps, CancellationToken ct = default) =>
+        UpdateSettingsAsync(b => b.MicBitrateKbps = Math.Clamp(bitrateKbps, SettingsDocument.MinMicBitrateKbps, SettingsDocument.MaxMicBitrateKbps), ct);
+
+    public Task SetAudioBitrateKbpsAsync(int bitrateKbps, CancellationToken ct = default) =>
+        UpdateSettingsAsync(b => b.AudioBitrateKbps = Math.Clamp(bitrateKbps, SettingsDocument.MinAudioBitrateKbps, SettingsDocument.MaxAudioBitrateKbps), ct);
+
+    public Task SetOpusComplexityAsync(int complexity, CancellationToken ct = default) =>
+        UpdateSettingsAsync(b => b.OpusComplexity = Math.Clamp(complexity, SettingsDocument.MinOpusComplexity, SettingsDocument.MaxOpusComplexity), ct);
+
+    public Task SetOpusFecAsync(bool enabled, CancellationToken ct = default) =>
+        UpdateSettingsAsync(b => b.OpusFec = enabled, ct);
+
+    public Task SetJitterTargetMsAsync(int targetMs, CancellationToken ct = default) =>
+        UpdateSettingsAsync(b => b.JitterTargetMs = Math.Clamp(targetMs, SettingsDocument.MinJitterTargetMs, SettingsDocument.MaxJitterTargetMs), ct);
+
+    public Task SetPreferUdpMediaAsync(bool preferUdp, CancellationToken ct = default) =>
+        UpdateSettingsAsync(b => b.TransportPreferUdpMedia = preferUdp, ct);
+
+    public Task SetMousePollIntervalMsAsync(int pollIntervalMs, CancellationToken ct = default) =>
+        UpdateSettingsAsync(b => b.MousePollIntervalMs = Math.Clamp(pollIntervalMs, SettingsDocument.MinMousePollIntervalMs, SettingsDocument.MaxMousePollIntervalMs), ct);
+
+    public Task ApplyPresetAsync(SettingsPreset preset, CancellationToken ct = default) =>
+        UpdateSettingsAsync(b => b.ApplyPreset(preset), ct);
+
     public async Task OnSessionConnectedAsync(ISession session, CancellationToken ct = default)
     {
         await _gate.WaitAsync(ct).ConfigureAwait(false);
@@ -175,6 +205,7 @@ public sealed class FeatureOrchestrator : IAsyncDisposable
                 _activeSession = session;
                 _lastReportedStates.Clear();
             }
+            session.PreferUdpMedia = CurrentSettings.TransportPreferUdpMedia;
             _isConnected = true;
 
             StartControlLoopLocked(session);
@@ -214,6 +245,7 @@ public sealed class FeatureOrchestrator : IAsyncDisposable
                 _activeSession = newSession;
                 _lastReportedStates.Clear();
             }
+            newSession.PreferUdpMedia = CurrentSettings.TransportPreferUdpMedia;
             _isConnected = true;
 
             StartControlLoopLocked(newSession);
@@ -297,6 +329,7 @@ public sealed class FeatureOrchestrator : IAsyncDisposable
         }
         var loaded = await _settingsStore.GetSharedSettingsAsync(ct).ConfigureAwait(false);
         lock (_stateReportGate) _currentSettings = loaded;
+        await ApplyNonLifecycleSettingsLockedAsync(loaded, ct).ConfigureAwait(false);
         _initialized = true;
         _logger.LogInformation(
             "Initialized FeatureOrchestrator deviceId={DeviceId} settings=v{Version} updatedBy={UpdatedBy}",
@@ -466,6 +499,7 @@ public sealed class FeatureOrchestrator : IAsyncDisposable
     private async Task ReconcileLockedAsync(CancellationToken ct)
     {
         var doc = CurrentSettings;
+        await ApplyNonLifecycleSettingsLockedAsync(doc, ct).ConfigureAwait(false);
         var session = _activeSession;
         bool connected = session is not null;
 
@@ -530,6 +564,35 @@ public sealed class FeatureOrchestrator : IAsyncDisposable
             var (wireState, detail) = FeatureStateWireCodec.ToWire(state);
             await SendControlSafeAsync(session, new ControlMessage.FeatureState(featureId, wireState, detail), CancellationToken.None)
                 .ConfigureAwait(false);
+        }
+    }
+
+    private async Task ApplyNonLifecycleSettingsLockedAsync(SettingsDocument doc, CancellationToken ct)
+    {
+        ISession? session;
+        lock (_stateReportGate) session = _activeSession;
+        if (session is not null)
+        {
+            session.PreferUdpMedia = doc.TransportPreferUdpMedia;
+        }
+
+        if (_featureRegistry.Get(MicFeature.FeatureId) is MicFeature mic)
+        {
+            await mic.UpdateAudioSettingsAsync(doc.AudioFrameDurationMs, doc.JitterTargetMs, ct).ConfigureAwait(false);
+        }
+        if (_featureRegistry.Get(PcAudioFeature.FeatureId) is PcAudioFeature pcAudio)
+        {
+            await pcAudio.UpdateAudioSettingsAsync(
+                doc.AudioCodec,
+                doc.AudioFrameDurationMs,
+                doc.AudioBitrateKbps,
+                doc.OpusComplexity,
+                doc.OpusFec,
+                ct).ConfigureAwait(false);
+        }
+        if (_featureRegistry.Get(PhoneAudioFeature.FeatureId) is PhoneAudioFeature phoneAudio)
+        {
+            await phoneAudio.UpdateAudioSettingsAsync(doc.AudioFrameDurationMs, doc.JitterTargetMs, ct).ConfigureAwait(false);
         }
     }
 

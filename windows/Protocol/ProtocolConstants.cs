@@ -60,9 +60,6 @@ public static class ProtocolConstants
     public const int DefaultUdpMediaPort = 47802;
     public const int DefaultUsbWakePort = 47803;
     public const int MaxUdpFrameBytes = 1200;
-    public static readonly Guid BlePresenceServiceUuid = new("7b8f4c10-9a2e-4f3b-8c1d-5e6a7b8c9d01");
-    public const ushort BleManufacturerId = 0x1337;
-    public const string BlePresencePayload = "PhonePeriph";
 
     public static readonly IReadOnlyList<string> DefaultV2Caps =
     [

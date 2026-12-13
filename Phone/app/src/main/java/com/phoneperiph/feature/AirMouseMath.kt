@@ -149,8 +149,10 @@ class AirMouseIntegrator(
  * on channel 4 while preserving rapid button down/up transitions in order.
  */
 class MousePacketCoalescer(
-    private val minIntervalNs: Long = DEFAULT_MIN_INTERVAL_NS
+    minIntervalNs: Long = DEFAULT_MIN_INTERVAL_NS
 ) {
+    @Volatile
+    private var minIntervalNs: Long = minIntervalNs
     private var pendingDx: Int = 0
     private var pendingDy: Int = 0
     private var pendingWheel: Int = 0
@@ -158,6 +160,12 @@ class MousePacketCoalescer(
     private var lastSentButtonsMask: Int = 0
     private val pendingButtonMasks = ArrayDeque<Int>()
     private var lastSentNs: Long = 0L
+
+    @Synchronized
+    fun setMinIntervalMs(intervalMs: Int) {
+        val clamped = intervalMs.coerceIn(MIN_INTERVAL_MS, MAX_INTERVAL_MS)
+        minIntervalNs = clamped * 1_000_000L
+    }
 
     @Synchronized
     fun addMotion(dx: Int, dy: Int) {
@@ -232,6 +240,8 @@ class MousePacketCoalescer(
 
     companion object {
         const val DEFAULT_MIN_INTERVAL_NS = 8_000_000L
+        const val MIN_INTERVAL_MS = 4
+        const val MAX_INTERVAL_MS = 32
         private const val BUTTON_MASK_VALID =
             MouseEvent.BUTTON_LEFT or MouseEvent.BUTTON_RIGHT or MouseEvent.BUTTON_MIDDLE
         private const val MAX_QUEUED_BUTTON_EVENTS = 16

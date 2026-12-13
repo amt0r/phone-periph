@@ -71,4 +71,33 @@ public sealed class AuthHelperTests
 
         Assert.Throws<ProtocolException>(() => AuthHelper.NegotiateVersion(1, 0));
     }
+
+    [Fact]
+    public void BusyAuthFailReasonHelpers_FormatParseAndDetectCorrectly()
+    {
+        Assert.Equal("busy", ProtocolConstants.FormatBusyAuthFailReason(null));
+        Assert.Equal("busy", ProtocolConstants.FormatBusyAuthFailReason("   "));
+        Assert.Equal("busy:OnePlus 11", ProtocolConstants.FormatBusyAuthFailReason(" OnePlus 11 "));
+
+        Assert.True(ProtocolConstants.IsBusyAuthFailReason("busy"));
+        Assert.True(ProtocolConstants.IsBusyAuthFailReason("busy:OnePlus 11"));
+        Assert.False(ProtocolConstants.IsBusyAuthFailReason("invalid_proof"));
+        Assert.False(ProtocolConstants.IsBusyAuthFailReason("busy_other"));
+        Assert.False(ProtocolConstants.IsBusyAuthFailReason(null));
+
+        Assert.Null(ProtocolConstants.ExtractBusyPeerName("busy"));
+        Assert.Null(ProtocolConstants.ExtractBusyPeerName("busy:   "));
+        Assert.Null(ProtocolConstants.ExtractBusyPeerName("invalid_proof"));
+        Assert.Equal("OnePlus 11", ProtocolConstants.ExtractBusyPeerName("busy:OnePlus 11"));
+    }
+
+    [Fact]
+    public void PcShutdownByeReasonDetection()
+    {
+        Assert.True(ProtocolConstants.IsPcShutdownByeReason(ProtocolConstants.ByeReasonPcShutdown));
+        Assert.True(ProtocolConstants.IsPcShutdownByeReason(ProtocolConstants.ByeReasonAgentStopped));
+        Assert.False(ProtocolConstants.IsPcShutdownByeReason(ProtocolConstants.ByeReasonSwitchedToOtherDevice));
+        Assert.False(ProtocolConstants.IsPcShutdownByeReason("user_disconnect"));
+        Assert.False(ProtocolConstants.IsPcShutdownByeReason(null));
+    }
 }

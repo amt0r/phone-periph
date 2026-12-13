@@ -41,9 +41,13 @@ public sealed class ProcessExcludingLoopback : ILoopbackSource, IDisposable
 
     public event Action<ReadOnlyMemory<byte>>? FrameAvailable;
 
-    public async Task StartAsync(int sampleRate, int channels, CancellationToken ct = default)
+    public Task StartAsync(int sampleRate, int channels, CancellationToken ct = default) =>
+        StartAsync(sampleRate, channels, ProtocolConstants.AudioFrameDurationMs, ct);
+
+    public async Task StartAsync(int sampleRate, int channels, int frameDurationMs, CancellationToken ct = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        int normalizedFrameMs = SettingsDocument.NormalizeFrameDurationMs(frameDurationMs);
 
         await _lifecycleGate.WaitAsync(ct).ConfigureAwait(false);
         try
@@ -55,7 +59,7 @@ public sealed class ProcessExcludingLoopback : ILoopbackSource, IDisposable
             _captureCts = cts;
             _isCapturing = true;
 
-            var thread = new Thread(() => CaptureThreadProc(sampleRate, channels, cts.Token, ready))
+            var thread = new Thread(() => CaptureThreadProc(sampleRate, channels, normalizedFrameMs, cts.Token, ready))
             {
                 IsBackground = true,
                 Name = "PhonePeriph-ProcessLoopback",
@@ -112,13 +116,14 @@ public sealed class ProcessExcludingLoopback : ILoopbackSource, IDisposable
         }
     }
 
-    private void CaptureThreadProc(int sampleRate, int channels, CancellationToken ct, TaskCompletionSource ready)
+    private void CaptureThreadProc(int sampleRate, int channels, int frameDurationMs, CancellationToken ct, TaskCompletionSource ready)
     {
         uint pid = (uint)Environment.ProcessId;
-        int frameBytes = (sampleRate * ProtocolConstants.AudioFrameDurationMs / 1000) * channels * 2;
+        int frameBytes = (sampleRate * frameDurationMs / 1000) * channels * 2;
         byte[] frameAccum = new byte[frameBytes];
         int frameAccumCount = 0;
         byte[] scratch = new byte[Math.Max(frameBytes * 4, 16384)];
+        int idleSleepMs = frameDurationMs <= 10 ? 2 : 5;
 
         IAudioClient? audioClient = null;
         IAudioCaptureClient? captureClient = null;
@@ -171,11 +176,12 @@ public sealed class ProcessExcludingLoopback : ILoopbackSource, IDisposable
             started = true;
 
             _logger.LogInformation(
-                "ProcessExcludingLoopback started: excludePid={Pid} winBuild={Build} target={Rate}Hz/{Ch}ch/PCM16",
+                "ProcessExcludingLoopback started: excludePid={Pid} winBuild={Build} target={Rate}Hz/{Ch}ch/PCM16 frameMs={FrameMs}",
                 pid,
                 Environment.OSVersion.Version,
                 sampleRate,
-                channels);
+                channels,
+                frameDurationMs);
             ready.TrySetResult();
 
             int bytesPerFrame = channels * 2;
@@ -239,7 +245,7 @@ public sealed class ProcessExcludingLoopback : ILoopbackSource, IDisposable
 
                 if (!gotPacket)
                 {
-                    Thread.Sleep(5);
+                    Thread.Sleep(idleSleepMs);
                 }
             }
         }

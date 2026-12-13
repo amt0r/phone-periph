@@ -90,4 +90,31 @@ class AuthHelperTest {
         }
         assertTrue(threw)
     }
+
+    @Test
+    fun busyAuthFailReasonHelpersFormatParseAndDetectCorrectly() {
+        assertEquals("busy", ProtocolConstants.formatBusyAuthFailReason(null))
+        assertEquals("busy", ProtocolConstants.formatBusyAuthFailReason("   "))
+        assertEquals("busy:OnePlus 11", ProtocolConstants.formatBusyAuthFailReason(" OnePlus 11 "))
+
+        assertTrue(ProtocolConstants.isBusyAuthFailReason("busy"))
+        assertTrue(ProtocolConstants.isBusyAuthFailReason("busy:OnePlus 11"))
+        assertFalse(ProtocolConstants.isBusyAuthFailReason("invalid_proof"))
+        assertFalse(ProtocolConstants.isBusyAuthFailReason("busy_other"))
+        assertFalse(ProtocolConstants.isBusyAuthFailReason(null))
+
+        assertEquals(null, ProtocolConstants.extractBusyPeerName("busy"))
+        assertEquals(null, ProtocolConstants.extractBusyPeerName("busy:   "))
+        assertEquals(null, ProtocolConstants.extractBusyPeerName("invalid_proof"))
+        assertEquals("OnePlus 11", ProtocolConstants.extractBusyPeerName("busy:OnePlus 11"))
+    }
+
+    @Test
+    fun pcShutdownByeReasonDetection() {
+        assertTrue(ProtocolConstants.isPcShutdownByeReason(ProtocolConstants.BYE_REASON_PC_SHUTDOWN))
+        assertTrue(ProtocolConstants.isPcShutdownByeReason(ProtocolConstants.BYE_REASON_AGENT_STOPPED))
+        assertFalse(ProtocolConstants.isPcShutdownByeReason(ProtocolConstants.BYE_REASON_SWITCHED_TO_OTHER_DEVICE))
+        assertFalse(ProtocolConstants.isPcShutdownByeReason("user_disconnect"))
+        assertFalse(ProtocolConstants.isPcShutdownByeReason(null))
+    }
 }

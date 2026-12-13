@@ -65,7 +65,6 @@ public sealed class ConnectionManager
     private readonly INetworkChangeMonitor _networkChangeMonitor;
     private readonly TlsCertificateManager? _certManager;
     private readonly PcMdnsAdvertiser? _pcMdnsAdvertiser;
-    private readonly PcBleAdvertiser? _pcBleAdvertiser;
     private readonly ILoggerFactory _loggerFactory;
     private readonly ILogger<ConnectionManager> _logger;
     private readonly TimeSpan _higherPriorityProbeInterval;
@@ -116,7 +115,6 @@ public sealed class ConnectionManager
         INetworkChangeMonitor networkChangeMonitor,
         TlsCertificateManager certManager,
         PcMdnsAdvertiser pcMdnsAdvertiser,
-        PcBleAdvertiser pcBleAdvertiser,
         ILoggerFactory loggerFactory)
         : this(
             configStore,
@@ -131,7 +129,6 @@ public sealed class ConnectionManager
             orchestrator: orchestrator,
             certManager: certManager,
             pcMdnsAdvertiser: pcMdnsAdvertiser,
-            pcBleAdvertiser: pcBleAdvertiser,
             enableReverseListener: true)
     {
     }
@@ -149,7 +146,6 @@ public sealed class ConnectionManager
         FeatureOrchestrator? orchestrator = null,
         TlsCertificateManager? certManager = null,
         PcMdnsAdvertiser? pcMdnsAdvertiser = null,
-        PcBleAdvertiser? pcBleAdvertiser = null,
         bool enableReverseListener = false,
         int? listenPortOverride = null,
         bool enableUdpMedia = true,
@@ -164,7 +160,6 @@ public sealed class ConnectionManager
         _networkChangeMonitor = networkChangeMonitor;
         _certManager = certManager;
         _pcMdnsAdvertiser = pcMdnsAdvertiser;
-        _pcBleAdvertiser = pcBleAdvertiser;
         _loggerFactory = loggerFactory;
         _logger = loggerFactory.CreateLogger<ConnectionManager>();
         _higherPriorityProbeInterval = higherPriorityProbeInterval ?? TimeSpan.FromSeconds(3);
@@ -257,7 +252,6 @@ public sealed class ConnectionManager
 
         try { _reverseListener?.Stop(); } catch { /* ignore */ }
         _pcMdnsAdvertiser?.Stop();
-        _pcBleAdvertiser?.Stop();
         await CloseActiveReverseSessionAsync(ProtocolConstants.ByeReasonPcShutdown).ConfigureAwait(false);
 
         if (_wakeSender is not null)
@@ -340,11 +334,6 @@ public sealed class ConnectionManager
             await _pcMdnsAdvertiser.StartAsync(ct).ConfigureAwait(false);
         }
 
-        if (_pcBleAdvertiser is not null)
-        {
-            await _pcBleAdvertiser.StartAsync(initialConfig.DeviceName, ct).ConfigureAwait(false);
-        }
-
         if (_enableWakeBeacon)
         {
             _wakeSender = new UsbWakeBeaconSender(
@@ -396,7 +385,6 @@ public sealed class ConnectionManager
         }
         finally
         {
-            _pcBleAdvertiser?.Stop();
             try { listener.Stop(); } catch { /* ignore */ }
             _reverseListener = null;
             if (!activeAcceptTasks.IsEmpty)

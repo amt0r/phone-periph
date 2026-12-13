@@ -4,11 +4,19 @@ using System.Text.Json.Nodes;
 
 namespace PhonePeriph.Protocol;
 
+public enum SettingsPreset
+{
+    LowLatency,
+    Balanced,
+    HighQuality,
+    LosslessPcm16,
+}
+
 /// <summary>
 /// Shared settings document synchronized between PC (<c>config.json</c>) and Phone (Room) via <see cref="ControlMessage.Settings"/>.
 ///
 /// Schema:
-/// <c>{ version, updatedBy, features: { mic: {enabled, source, gain}, pcAudio: {enabled}, phoneAudio: {enabled} }, mouse: {sensitivity, deadzone}, keyboard: {} }</c>
+/// <c>{ version, updatedBy, features: { mic: {enabled, source, gain}, pcAudio: {enabled}, phoneAudio: {enabled} }, audio: {codec, frameDurationMs, micBitrateKbps, audioBitrateKbps, opusComplexity, opusFec, jitterTargetMs}, transport: {preferUdpMedia}, mouse: {sensitivity, deadzone, pollIntervalMs}, keyboard: {} }</c>
 /// Unknown fields at every nesting level are preserved across reads, local edits, and wire round-trips.
 /// </summary>
 public sealed class SettingsDocument : IEquatable<SettingsDocument>
@@ -20,21 +28,52 @@ public sealed class SettingsDocument : IEquatable<SettingsDocument>
     public const string KeyVersion = "version";
     public const string KeyUpdatedBy = "updatedBy";
     public const string KeyFeatures = "features";
+    public const string KeyAudio = "audio";
+    public const string KeyTransport = "transport";
     public const string KeyMouse = "mouse";
     public const string KeyKeyboard = "keyboard";
     public const string KeyEnabled = "enabled";
     public const string KeySource = "source";
     public const string KeyGain = "gain";
+    public const string KeyCodec = "codec";
+    public const string KeyFrameDurationMs = "frameDurationMs";
+    public const string KeyMicBitrateKbps = "micBitrateKbps";
+    public const string KeyAudioBitrateKbps = "audioBitrateKbps";
+    public const string KeyOpusComplexity = "opusComplexity";
+    public const string KeyOpusFec = "opusFec";
+    public const string KeyJitterTargetMs = "jitterTargetMs";
+    public const string KeyPreferUdpMedia = "preferUdpMedia";
     public const string KeySensitivity = "sensitivity";
     public const string KeyDeadzone = "deadzone";
+    public const string KeyPollIntervalMs = "pollIntervalMs";
 
     public const bool DefaultMicEnabled = false;
     public const string DefaultMicSource = "MIC";
     public const double DefaultMicGain = 1.0;
     public const bool DefaultPcAudioEnabled = false;
     public const bool DefaultPhoneAudioEnabled = false;
+    public const string DefaultAudioCodec = AudioParams.CodecOpus;
+    public const int DefaultAudioFrameDurationMs = 20;
+    public const int DefaultMicBitrateKbps = 32;
+    public const int DefaultAudioBitrateKbps = 96;
+    public const int DefaultOpusComplexity = 5;
+    public const bool DefaultOpusFec = true;
+    public const int DefaultJitterTargetMs = 60;
+    public const bool DefaultPreferUdpMedia = true;
     public const double DefaultMouseSensitivity = 1.0;
     public const double DefaultMouseDeadzone = 0.05;
+    public const int DefaultMousePollIntervalMs = 8;
+
+    public const int MinMicBitrateKbps = 16;
+    public const int MaxMicBitrateKbps = 128;
+    public const int MinAudioBitrateKbps = 32;
+    public const int MaxAudioBitrateKbps = 256;
+    public const int MinOpusComplexity = 0;
+    public const int MaxOpusComplexity = 10;
+    public const int MinJitterTargetMs = 20;
+    public const int MaxJitterTargetMs = 160;
+    public const int MinMousePollIntervalMs = 4;
+    public const int MaxMousePollIntervalMs = 32;
 
     private readonly JsonObject _contentDoc;
 
@@ -53,6 +92,8 @@ public sealed class SettingsDocument : IEquatable<SettingsDocument>
     private JsonObject MicObj => FeaturesObj[FeatureMic] as JsonObject ?? new JsonObject();
     private JsonObject PcAudioObj => FeaturesObj[FeaturePcAudio] as JsonObject ?? new JsonObject();
     private JsonObject PhoneAudioObj => FeaturesObj[FeaturePhoneAudio] as JsonObject ?? new JsonObject();
+    private JsonObject AudioObj => _contentDoc[KeyAudio] as JsonObject ?? new JsonObject();
+    private JsonObject TransportObj => _contentDoc[KeyTransport] as JsonObject ?? new JsonObject();
     private JsonObject MouseObj => _contentDoc[KeyMouse] as JsonObject ?? new JsonObject();
 
     public bool MicEnabled => ReadBool(MicObj[KeyEnabled], DefaultMicEnabled);
@@ -60,8 +101,17 @@ public sealed class SettingsDocument : IEquatable<SettingsDocument>
     public double MicGain => ReadDouble(MicObj[KeyGain], DefaultMicGain);
     public bool PcAudioEnabled => ReadBool(PcAudioObj[KeyEnabled], DefaultPcAudioEnabled);
     public bool PhoneAudioEnabled => ReadBool(PhoneAudioObj[KeyEnabled], DefaultPhoneAudioEnabled);
+    public string AudioCodec => NormalizeAudioCodec(ReadString(AudioObj[KeyCodec], DefaultAudioCodec));
+    public int AudioFrameDurationMs => NormalizeFrameDurationMs(ReadInt(AudioObj[KeyFrameDurationMs], DefaultAudioFrameDurationMs));
+    public int MicBitrateKbps => Math.Clamp(ReadInt(AudioObj[KeyMicBitrateKbps], DefaultMicBitrateKbps), MinMicBitrateKbps, MaxMicBitrateKbps);
+    public int AudioBitrateKbps => Math.Clamp(ReadInt(AudioObj[KeyAudioBitrateKbps], DefaultAudioBitrateKbps), MinAudioBitrateKbps, MaxAudioBitrateKbps);
+    public int OpusComplexity => Math.Clamp(ReadInt(AudioObj[KeyOpusComplexity], DefaultOpusComplexity), MinOpusComplexity, MaxOpusComplexity);
+    public bool OpusFec => ReadBool(AudioObj[KeyOpusFec], DefaultOpusFec);
+    public int JitterTargetMs => Math.Clamp(ReadInt(AudioObj[KeyJitterTargetMs], DefaultJitterTargetMs), MinJitterTargetMs, MaxJitterTargetMs);
+    public bool TransportPreferUdpMedia => ReadBool(TransportObj[KeyPreferUdpMedia], DefaultPreferUdpMedia);
     public double MouseSensitivity => ReadDouble(MouseObj[KeySensitivity], DefaultMouseSensitivity);
     public double MouseDeadzone => ReadDouble(MouseObj[KeyDeadzone], DefaultMouseDeadzone);
+    public int MousePollIntervalMs => Math.Clamp(ReadInt(MouseObj[KeyPollIntervalMs], DefaultMousePollIntervalMs), MinMousePollIntervalMs, MaxMousePollIntervalMs);
 
     public bool IsFeatureEnabled(string featureId) => featureId switch
     {
@@ -80,8 +130,17 @@ public sealed class SettingsDocument : IEquatable<SettingsDocument>
             micGain: MicGain,
             pcAudioEnabled: PcAudioEnabled,
             phoneAudioEnabled: PhoneAudioEnabled,
+            audioCodec: AudioCodec,
+            audioFrameDurationMs: AudioFrameDurationMs,
+            micBitrateKbps: MicBitrateKbps,
+            audioBitrateKbps: AudioBitrateKbps,
+            opusComplexity: OpusComplexity,
+            opusFec: OpusFec,
+            jitterTargetMs: JitterTargetMs,
+            transportPreferUdpMedia: TransportPreferUdpMedia,
             mouseSensitivity: MouseSensitivity,
-            mouseDeadzone: MouseDeadzone);
+            mouseDeadzone: MouseDeadzone,
+            mousePollIntervalMs: MousePollIntervalMs);
         transform(builder);
 
         var updatedDoc = BuildNormalizedDoc(
@@ -91,8 +150,17 @@ public sealed class SettingsDocument : IEquatable<SettingsDocument>
             micGain: builder.MicGain,
             pcAudioEnabled: builder.PcAudioEnabled,
             phoneAudioEnabled: builder.PhoneAudioEnabled,
+            audioCodec: NormalizeAudioCodec(builder.AudioCodec),
+            audioFrameDurationMs: NormalizeFrameDurationMs(builder.AudioFrameDurationMs),
+            micBitrateKbps: Math.Clamp(builder.MicBitrateKbps, MinMicBitrateKbps, MaxMicBitrateKbps),
+            audioBitrateKbps: Math.Clamp(builder.AudioBitrateKbps, MinAudioBitrateKbps, MaxAudioBitrateKbps),
+            opusComplexity: Math.Clamp(builder.OpusComplexity, MinOpusComplexity, MaxOpusComplexity),
+            opusFec: builder.OpusFec,
+            jitterTargetMs: Math.Clamp(builder.JitterTargetMs, MinJitterTargetMs, MaxJitterTargetMs),
+            transportPreferUdpMedia: builder.TransportPreferUdpMedia,
             mouseSensitivity: builder.MouseSensitivity,
-            mouseDeadzone: builder.MouseDeadzone);
+            mouseDeadzone: builder.MouseDeadzone,
+            mousePollIntervalMs: Math.Clamp(builder.MousePollIntervalMs, MinMousePollIntervalMs, MaxMousePollIntervalMs));
 
         return new SettingsDocument(Version + 1L, deviceId, updatedDoc);
     }
@@ -106,11 +174,41 @@ public sealed class SettingsDocument : IEquatable<SettingsDocument>
     public SettingsDocument WithMicGain(string deviceId, double gain) =>
         LocalEdit(deviceId, b => b.MicGain = gain);
 
+    public SettingsDocument WithAudioCodec(string deviceId, string codec) =>
+        LocalEdit(deviceId, b => b.AudioCodec = codec);
+
+    public SettingsDocument WithAudioFrameDurationMs(string deviceId, int frameDurationMs) =>
+        LocalEdit(deviceId, b => b.AudioFrameDurationMs = frameDurationMs);
+
+    public SettingsDocument WithMicBitrateKbps(string deviceId, int bitrateKbps) =>
+        LocalEdit(deviceId, b => b.MicBitrateKbps = bitrateKbps);
+
+    public SettingsDocument WithAudioBitrateKbps(string deviceId, int bitrateKbps) =>
+        LocalEdit(deviceId, b => b.AudioBitrateKbps = bitrateKbps);
+
+    public SettingsDocument WithOpusComplexity(string deviceId, int complexity) =>
+        LocalEdit(deviceId, b => b.OpusComplexity = complexity);
+
+    public SettingsDocument WithOpusFec(string deviceId, bool enabled) =>
+        LocalEdit(deviceId, b => b.OpusFec = enabled);
+
+    public SettingsDocument WithJitterTargetMs(string deviceId, int targetMs) =>
+        LocalEdit(deviceId, b => b.JitterTargetMs = targetMs);
+
+    public SettingsDocument WithPreferUdpMedia(string deviceId, bool preferUdp) =>
+        LocalEdit(deviceId, b => b.TransportPreferUdpMedia = preferUdp);
+
     public SettingsDocument WithMouseSensitivity(string deviceId, double sensitivity) =>
         LocalEdit(deviceId, b => b.MouseSensitivity = sensitivity);
 
     public SettingsDocument WithMouseDeadzone(string deviceId, double deadzone) =>
         LocalEdit(deviceId, b => b.MouseDeadzone = deadzone);
+
+    public SettingsDocument WithMousePollIntervalMs(string deviceId, int pollIntervalMs) =>
+        LocalEdit(deviceId, b => b.MousePollIntervalMs = pollIntervalMs);
+
+    public SettingsDocument WithPreset(string deviceId, SettingsPreset preset) =>
+        LocalEdit(deviceId, b => b.ApplyPreset(preset));
 
     public ControlMessage.Settings ToControlMessage() =>
         new(Version, UpdatedBy, ContentDoc);
@@ -187,6 +285,17 @@ public sealed class SettingsDocument : IEquatable<SettingsDocument>
         return new SettingsDocument(version, updatedBy, NormalizeContentDoc(content));
     }
 
+    public static string NormalizeAudioCodec(string? codec) =>
+        string.Equals(codec?.Trim(), AudioParams.CodecPcm16, StringComparison.OrdinalIgnoreCase)
+            ? AudioParams.CodecPcm16
+            : AudioParams.CodecOpus;
+
+    public static int NormalizeFrameDurationMs(int durationMs) => durationMs switch
+    {
+        10 or 20 or 40 => durationMs,
+        _ => DefaultAudioFrameDurationMs,
+    };
+
     public static JsonObject NormalizeContentDoc(JsonObject rawDoc)
     {
         ArgumentNullException.ThrowIfNull(rawDoc);
@@ -194,6 +303,8 @@ public sealed class SettingsDocument : IEquatable<SettingsDocument>
         var micObj = featuresObj[FeatureMic] as JsonObject ?? new JsonObject();
         var pcAudioObj = featuresObj[FeaturePcAudio] as JsonObject ?? new JsonObject();
         var phoneAudioObj = featuresObj[FeaturePhoneAudio] as JsonObject ?? new JsonObject();
+        var audioObj = rawDoc[KeyAudio] as JsonObject ?? new JsonObject();
+        var transportObj = rawDoc[KeyTransport] as JsonObject ?? new JsonObject();
         var mouseObj = rawDoc[KeyMouse] as JsonObject ?? new JsonObject();
 
         return BuildNormalizedDoc(
@@ -203,8 +314,17 @@ public sealed class SettingsDocument : IEquatable<SettingsDocument>
             micGain: ReadDouble(micObj[KeyGain], DefaultMicGain),
             pcAudioEnabled: ReadBool(pcAudioObj[KeyEnabled], DefaultPcAudioEnabled),
             phoneAudioEnabled: ReadBool(phoneAudioObj[KeyEnabled], DefaultPhoneAudioEnabled),
+            audioCodec: NormalizeAudioCodec(ReadString(audioObj[KeyCodec], DefaultAudioCodec)),
+            audioFrameDurationMs: NormalizeFrameDurationMs(ReadInt(audioObj[KeyFrameDurationMs], DefaultAudioFrameDurationMs)),
+            micBitrateKbps: Math.Clamp(ReadInt(audioObj[KeyMicBitrateKbps], DefaultMicBitrateKbps), MinMicBitrateKbps, MaxMicBitrateKbps),
+            audioBitrateKbps: Math.Clamp(ReadInt(audioObj[KeyAudioBitrateKbps], DefaultAudioBitrateKbps), MinAudioBitrateKbps, MaxAudioBitrateKbps),
+            opusComplexity: Math.Clamp(ReadInt(audioObj[KeyOpusComplexity], DefaultOpusComplexity), MinOpusComplexity, MaxOpusComplexity),
+            opusFec: ReadBool(audioObj[KeyOpusFec], DefaultOpusFec),
+            jitterTargetMs: Math.Clamp(ReadInt(audioObj[KeyJitterTargetMs], DefaultJitterTargetMs), MinJitterTargetMs, MaxJitterTargetMs),
+            transportPreferUdpMedia: ReadBool(transportObj[KeyPreferUdpMedia], DefaultPreferUdpMedia),
             mouseSensitivity: ReadDouble(mouseObj[KeySensitivity], DefaultMouseSensitivity),
-            mouseDeadzone: ReadDouble(mouseObj[KeyDeadzone], DefaultMouseDeadzone));
+            mouseDeadzone: ReadDouble(mouseObj[KeyDeadzone], DefaultMouseDeadzone),
+            mousePollIntervalMs: Math.Clamp(ReadInt(mouseObj[KeyPollIntervalMs], DefaultMousePollIntervalMs), MinMousePollIntervalMs, MaxMousePollIntervalMs));
     }
 
     private static JsonObject BuildNormalizedDoc(
@@ -214,8 +334,17 @@ public sealed class SettingsDocument : IEquatable<SettingsDocument>
         double micGain,
         bool pcAudioEnabled,
         bool phoneAudioEnabled,
+        string audioCodec,
+        int audioFrameDurationMs,
+        int micBitrateKbps,
+        int audioBitrateKbps,
+        int opusComplexity,
+        bool opusFec,
+        int jitterTargetMs,
+        bool transportPreferUdpMedia,
         double mouseSensitivity,
-        double mouseDeadzone)
+        double mouseDeadzone,
+        int mousePollIntervalMs)
     {
         var rawFeatures = rawDoc[KeyFeatures] as JsonObject ?? new JsonObject();
         var micObj = CloneObject(rawFeatures[FeatureMic] as JsonObject);
@@ -234,9 +363,22 @@ public sealed class SettingsDocument : IEquatable<SettingsDocument>
         featuresObj[FeaturePcAudio] = pcAudioObj;
         featuresObj[FeaturePhoneAudio] = phoneAudioObj;
 
+        var audioObj = CloneObject(rawDoc[KeyAudio] as JsonObject);
+        audioObj[KeyCodec] = audioCodec;
+        audioObj[KeyFrameDurationMs] = audioFrameDurationMs;
+        audioObj[KeyMicBitrateKbps] = micBitrateKbps;
+        audioObj[KeyAudioBitrateKbps] = audioBitrateKbps;
+        audioObj[KeyOpusComplexity] = opusComplexity;
+        audioObj[KeyOpusFec] = opusFec;
+        audioObj[KeyJitterTargetMs] = jitterTargetMs;
+
+        var transportObj = CloneObject(rawDoc[KeyTransport] as JsonObject);
+        transportObj[KeyPreferUdpMedia] = transportPreferUdpMedia;
+
         var mouseObj = CloneObject(rawDoc[KeyMouse] as JsonObject);
         mouseObj[KeySensitivity] = mouseSensitivity;
         mouseObj[KeyDeadzone] = mouseDeadzone;
+        mouseObj[KeyPollIntervalMs] = mousePollIntervalMs;
 
         var keyboardObj = CloneObject(rawDoc[KeyKeyboard] as JsonObject);
 
@@ -247,6 +389,8 @@ public sealed class SettingsDocument : IEquatable<SettingsDocument>
             result[kvp.Key] = kvp.Value?.DeepClone();
         }
         result[KeyFeatures] = featuresObj;
+        result[KeyAudio] = audioObj;
+        result[KeyTransport] = transportObj;
         result[KeyMouse] = mouseObj;
         result[KeyKeyboard] = keyboardObj;
         return result;
@@ -263,6 +407,16 @@ public sealed class SettingsDocument : IEquatable<SettingsDocument>
 
     private static long ReadInt64(JsonNode? node, long fallback) =>
         node is JsonValue val && val.TryGetValue(out long l) ? l : fallback;
+
+    private static int ReadInt(JsonNode? node, int fallback)
+    {
+        if (node is not JsonValue val) return fallback;
+        if (val.TryGetValue(out string? _)) return fallback;
+        if (val.TryGetValue(out int i)) return i;
+        if (val.TryGetValue(out long l) && l >= int.MinValue && l <= int.MaxValue) return (int)l;
+        if (val.TryGetValue(out double d) && !double.IsNaN(d) && !double.IsInfinity(d)) return (int)Math.Round(d);
+        return fallback;
+    }
 
     private static double ReadDouble(JsonNode? node, double fallback)
     {
@@ -295,16 +449,34 @@ public sealed class SettingsDocumentBuilder
         double micGain,
         bool pcAudioEnabled,
         bool phoneAudioEnabled,
-        double mouseSensitivity,
-        double mouseDeadzone)
+        string audioCodec = SettingsDocument.DefaultAudioCodec,
+        int audioFrameDurationMs = SettingsDocument.DefaultAudioFrameDurationMs,
+        int micBitrateKbps = SettingsDocument.DefaultMicBitrateKbps,
+        int audioBitrateKbps = SettingsDocument.DefaultAudioBitrateKbps,
+        int opusComplexity = SettingsDocument.DefaultOpusComplexity,
+        bool opusFec = SettingsDocument.DefaultOpusFec,
+        int jitterTargetMs = SettingsDocument.DefaultJitterTargetMs,
+        bool transportPreferUdpMedia = SettingsDocument.DefaultPreferUdpMedia,
+        double mouseSensitivity = SettingsDocument.DefaultMouseSensitivity,
+        double mouseDeadzone = SettingsDocument.DefaultMouseDeadzone,
+        int mousePollIntervalMs = SettingsDocument.DefaultMousePollIntervalMs)
     {
         MicEnabled = micEnabled;
         MicSource = micSource;
         MicGain = micGain;
         PcAudioEnabled = pcAudioEnabled;
         PhoneAudioEnabled = phoneAudioEnabled;
+        AudioCodec = audioCodec;
+        AudioFrameDurationMs = audioFrameDurationMs;
+        MicBitrateKbps = micBitrateKbps;
+        AudioBitrateKbps = audioBitrateKbps;
+        OpusComplexity = opusComplexity;
+        OpusFec = opusFec;
+        JitterTargetMs = jitterTargetMs;
+        TransportPreferUdpMedia = transportPreferUdpMedia;
         MouseSensitivity = mouseSensitivity;
         MouseDeadzone = mouseDeadzone;
+        MousePollIntervalMs = mousePollIntervalMs;
     }
 
     public bool MicEnabled { get; set; }
@@ -312,8 +484,17 @@ public sealed class SettingsDocumentBuilder
     public double MicGain { get; set; }
     public bool PcAudioEnabled { get; set; }
     public bool PhoneAudioEnabled { get; set; }
+    public string AudioCodec { get; set; }
+    public int AudioFrameDurationMs { get; set; }
+    public int MicBitrateKbps { get; set; }
+    public int AudioBitrateKbps { get; set; }
+    public int OpusComplexity { get; set; }
+    public bool OpusFec { get; set; }
+    public int JitterTargetMs { get; set; }
+    public bool TransportPreferUdpMedia { get; set; }
     public double MouseSensitivity { get; set; }
     public double MouseDeadzone { get; set; }
+    public int MousePollIntervalMs { get; set; }
 
     public void SetFeatureEnabled(string featureId, bool enabled)
     {
@@ -327,6 +508,57 @@ public sealed class SettingsDocumentBuilder
                 break;
             case SettingsDocument.FeaturePhoneAudio:
                 PhoneAudioEnabled = enabled;
+                break;
+        }
+    }
+
+    public void ApplyPreset(SettingsPreset preset)
+    {
+        switch (preset)
+        {
+            case SettingsPreset.LowLatency:
+                AudioCodec = AudioParams.CodecOpus;
+                AudioFrameDurationMs = 10;
+                MicBitrateKbps = 48;
+                AudioBitrateKbps = 128;
+                OpusComplexity = 5;
+                OpusFec = false;
+                JitterTargetMs = 20;
+                TransportPreferUdpMedia = true;
+                MousePollIntervalMs = 4;
+                break;
+            case SettingsPreset.Balanced:
+                AudioCodec = AudioParams.CodecOpus;
+                AudioFrameDurationMs = 20;
+                MicBitrateKbps = 32;
+                AudioBitrateKbps = 96;
+                OpusComplexity = 5;
+                OpusFec = true;
+                JitterTargetMs = 60;
+                TransportPreferUdpMedia = true;
+                MousePollIntervalMs = 8;
+                break;
+            case SettingsPreset.HighQuality:
+                AudioCodec = AudioParams.CodecOpus;
+                AudioFrameDurationMs = 20;
+                MicBitrateKbps = 96;
+                AudioBitrateKbps = 256;
+                OpusComplexity = 10;
+                OpusFec = true;
+                JitterTargetMs = 60;
+                TransportPreferUdpMedia = true;
+                MousePollIntervalMs = 8;
+                break;
+            case SettingsPreset.LosslessPcm16:
+                AudioCodec = AudioParams.CodecPcm16;
+                AudioFrameDurationMs = 20;
+                MicBitrateKbps = 64;
+                AudioBitrateKbps = 192;
+                OpusComplexity = 5;
+                OpusFec = true;
+                JitterTargetMs = 40;
+                TransportPreferUdpMedia = true;
+                MousePollIntervalMs = 8;
                 break;
         }
     }

@@ -1,5 +1,7 @@
 package com.phoneperiph.service
 
+import com.phoneperiph.protocol.ProtocolConstants
+
 enum class StartCommandAction {
     EXPLICIT_STOP,
     RECOVER_SYSTEM_RESTART,
@@ -8,9 +10,12 @@ enum class StartCommandAction {
 }
 
 /**
- * Pure lifecycle decision helper for [LinkService] restarts after OS kills (such as OxygenOS o-kill(40)).
+ * Pure lifecycle decision helper for [LinkService] restarts after OS kills (such as OxygenOS o-kill(40))
+ * and automatic shutdown when the PC exits or remains unreachable.
  */
 object LinkServiceRecoveryPolicy {
+
+    const val DEFAULT_DISCONNECTED_AUTO_STOP_MS: Long = 180_000L
 
     fun classifyStartCommand(
         action: String?,
@@ -35,4 +40,16 @@ object LinkServiceRecoveryPolicy {
         destroyed: Boolean,
         serviceDesired: Boolean
     ): Boolean = !started && !destroyed && serviceDesired
+
+    fun shouldAutoStopOnSessionClose(closedReason: String?): Boolean {
+        if (closedReason.isNullOrBlank()) return false
+        val normalized = closedReason.removePrefix("peer_bye:")
+        return ProtocolConstants.isPcShutdownByeReason(normalized)
+    }
+
+    fun hasExceededDisconnectedTimeout(
+        disconnectedSinceMs: Long?,
+        nowMs: Long,
+        timeoutMs: Long = DEFAULT_DISCONNECTED_AUTO_STOP_MS
+    ): Boolean = disconnectedSinceMs != null && (nowMs - disconnectedSinceMs) >= timeoutMs
 }

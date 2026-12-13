@@ -40,12 +40,21 @@ public sealed class PcAudioFeature : IFeature
     private OpusAudioCodec? _opusCodec;
 
     private volatile bool _streaming;
+    private volatile bool _preferOpus = true;
+    private int _frameDurationMs = ProtocolConstants.AudioFrameDurationMs;
+    private int _frameBytes = FrameBytes;
+    private int _audioBitrateKbps = SettingsDocument.DefaultAudioBitrateKbps;
+    private int _opusComplexity = SettingsDocument.DefaultOpusComplexity;
+    private bool _opusFec = SettingsDocument.DefaultOpusFec;
     private bool _excludeSelfProcess;
     private long _audioFramesSentThisSec;
     private long _gapFramesSentThisSec;
     private long _txWireBytesThisSec;
     private string _lastCodecTag = Pcm16AudioCodec.CodecId;
     private double _lastOutputDbfs = AudioLevelMeter.MinDbfs;
+
+    public static int ComputeFrameBytes(int frameDurationMs) =>
+        (SampleRate * frameDurationMs / 1000) * ChannelsCount * 2;
 
     [DllImport("winmm.dll", ExactSpelling = true)]
     private static extern uint timeBeginPeriod(uint periodMs);
@@ -133,7 +142,7 @@ public sealed class PcAudioFeature : IFeature
             desired.FrameAvailable += OnLoopbackFrameAvailable;
             try
             {
-                await desired.StartAsync(SampleRate, ChannelsCount, ct).ConfigureAwait(false);
+                await desired.StartAsync(SampleRate, ChannelsCount, Volatile.Read(ref _frameDurationMs), ct).ConfigureAwait(false);
                 Transition(FeatureState.Active, $"streaming({desired.CurrentDeviceName ?? desired.Id})");
             }
             catch (Exception ex)
@@ -142,9 +151,119 @@ public sealed class PcAudioFeature : IFeature
                 _logger.LogError(ex, "Failed starting {Next}; falling back to {Fallback}", desired.Id, previous.Id);
                 _loopbackSource = previous;
                 previous.FrameAvailable += OnLoopbackFrameAvailable;
-                await previous.StartAsync(SampleRate, ChannelsCount, ct).ConfigureAwait(false);
+                await previous.StartAsync(SampleRate, ChannelsCount, Volatile.Read(ref _frameDurationMs), ct).ConfigureAwait(false);
                 Transition(FeatureState.Active, $"streaming({previous.CurrentDeviceName ?? previous.Id})");
             }
+        }
+        finally
+        {
+            _sourceSwitchGate.Release();
+        }
+    }
+
+    public async Task UpdateAudioSettingsAsync(
+        string audioCodec,
+        int frameDurationMs,
+        int audioBitrateKbps,
+        int opusComplexity,
+        bool opusFec,
+        CancellationToken ct = default)
+    {
+        string normalizedCodec = SettingsDocument.NormalizeAudioCodec(audioCodec);
+        int normalizedFrameMs = SettingsDocument.NormalizeFrameDurationMs(frameDurationMs);
+        int clampedBitrate = Math.Clamp(audioBitrateKbps, SettingsDocument.MinAudioBitrateKbps, SettingsDocument.MaxAudioBitrateKbps);
+        int clampedComplexity = Math.Clamp(opusComplexity, SettingsDocument.MinOpusComplexity, SettingsDocument.MaxOpusComplexity);
+
+        bool frameChanged;
+        bool wasStreaming;
+        CancellationTokenSource? oldCts = null;
+        Task? oldPump = null;
+        Task? oldStats = null;
+        OpusAudioCodec? oldCodec = null;
+
+        lock (_gate)
+        {
+            _preferOpus = string.Equals(normalizedCodec, AudioParams.CodecOpus, StringComparison.OrdinalIgnoreCase);
+            _audioBitrateKbps = clampedBitrate;
+            _opusComplexity = clampedComplexity;
+            _opusFec = opusFec;
+
+            frameChanged = _frameDurationMs != normalizedFrameMs;
+            wasStreaming = _streaming;
+            if (!frameChanged)
+            {
+                _opusCodec?.UpdateEncoderConfig(clampedBitrate * 1000, clampedComplexity, opusFec);
+                return;
+            }
+
+            _frameDurationMs = normalizedFrameMs;
+            _frameBytes = ComputeFrameBytes(normalizedFrameMs);
+
+            if (!wasStreaming)
+            {
+                oldCodec = _opusCodec;
+                _opusCodec = null;
+            }
+            else
+            {
+                oldCts = _streamCts;
+                oldPump = _pumpTask;
+                oldStats = _statsTask;
+                oldCodec = _opusCodec;
+                _streamCts = null;
+                _pumpTask = null;
+                _statsTask = null;
+                _opusCodec = null;
+            }
+        }
+
+        if (!wasStreaming)
+        {
+            oldCodec?.Dispose();
+            return;
+        }
+
+        await _sourceSwitchGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            _loopbackSource.FrameAvailable -= OnLoopbackFrameAvailable;
+            if (oldCts is not null)
+            {
+                oldCts.Cancel();
+                var tasks = new[] { oldPump, oldStats }.Where(t => t is not null).Cast<Task>();
+                try { await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(2), ct).ConfigureAwait(false); } catch { /* ignore */ }
+                oldCts.Dispose();
+            }
+            try { await _loopbackSource.StopAsync(ct).ConfigureAwait(false); } catch { /* ignore */ }
+            oldCodec?.Dispose();
+            ClearTxQueue();
+
+            ISession? currentSession;
+            CancellationTokenSource newCts;
+            lock (_gate)
+            {
+                currentSession = _session;
+                if (!_streaming || currentSession is null) return;
+                newCts = new CancellationTokenSource();
+                _streamCts = newCts;
+                _opusCodec = OpusAudioCodec.CreateForStereoAudio(
+                    normalizedFrameMs,
+                    clampedBitrate * 1000,
+                    clampedComplexity,
+                    opusFec);
+            }
+
+            _loopbackSource.FrameAvailable += OnLoopbackFrameAvailable;
+            await _loopbackSource.StartAsync(SampleRate, ChannelsCount, normalizedFrameMs, ct).ConfigureAwait(false);
+
+            CancellationToken streamToken = newCts.Token;
+            _pumpTask = Task.Run(() => SenderPumpLoopAsync(normalizedFrameMs, streamToken), CancellationToken.None);
+            _statsTask = Task.Run(() => StatsLogLoopAsync(streamToken), CancellationToken.None);
+            _logger.LogInformation(
+                "PcAudio hot-reconfigured: frameMs={FrameMs} codec={Codec} bitrate={Bitrate}kbps",
+                normalizedFrameMs,
+                normalizedCodec,
+                clampedBitrate);
         }
         finally
         {
@@ -173,12 +292,31 @@ public sealed class PcAudioFeature : IFeature
         Interlocked.Exchange(ref _txWireBytesThisSec, 0);
         _lastCodecTag = Pcm16AudioCodec.CodecId;
         Volatile.Write(ref _lastOutputDbfs, AudioLevelMeter.MinDbfs);
-        _opusCodec ??= OpusAudioCodec.CreateForStereoAudio();
+        int frameMs;
+        int bitrateKbps;
+        int complexity;
+        bool fec;
+        lock (_gate)
+        {
+            frameMs = _frameDurationMs;
+            bitrateKbps = _audioBitrateKbps;
+            complexity = _opusComplexity;
+            fec = _opusFec;
+            if (_opusCodec is null || _opusCodec.FrameDurationMs != frameMs)
+            {
+                _opusCodec?.Dispose();
+                _opusCodec = OpusAudioCodec.CreateForStereoAudio(frameMs, bitrateKbps * 1000, complexity, fec);
+            }
+            else
+            {
+                _opusCodec.UpdateEncoderConfig(bitrateKbps * 1000, complexity, fec);
+            }
+        }
 
         _loopbackSource.FrameAvailable += OnLoopbackFrameAvailable;
         try
         {
-            await _loopbackSource.StartAsync(SampleRate, ChannelsCount, ct).ConfigureAwait(false);
+            await _loopbackSource.StartAsync(SampleRate, ChannelsCount, frameMs, ct).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -196,7 +334,7 @@ public sealed class PcAudioFeature : IFeature
         }
 
         CancellationToken streamToken = streamCts.Token;
-        _pumpTask = Task.Run(() => SenderPumpLoopAsync(streamToken), CancellationToken.None);
+        _pumpTask = Task.Run(() => SenderPumpLoopAsync(frameMs, streamToken), CancellationToken.None);
         _statsTask = Task.Run(() => StatsLogLoopAsync(streamToken), CancellationToken.None);
 
         Transition(FeatureState.Active, $"streaming({_loopbackSource.CurrentDeviceName ?? _loopbackSource.Id})");
@@ -279,9 +417,10 @@ public sealed class PcAudioFeature : IFeature
 
     private void OnLoopbackFrameAvailable(ReadOnlyMemory<byte> frame)
     {
-        if (!_streaming || frame.Length != FrameBytes) return;
+        int expectedBytes = Volatile.Read(ref _frameBytes);
+        if (!_streaming || frame.Length != expectedBytes) return;
 
-        var copy = new byte[FrameBytes];
+        var copy = new byte[expectedBytes];
         frame.Span.CopyTo(copy);
 
         while (_txQueue.Count >= MaxQueuedFrames && _txQueue.TryDequeue(out _))
@@ -294,10 +433,10 @@ public sealed class PcAudioFeature : IFeature
         Volatile.Write(ref _lastOutputDbfs, dbfs);
     }
 
-    private async Task SenderPumpLoopAsync(CancellationToken ct)
+    private async Task SenderPumpLoopAsync(int frameDurationMs, CancellationToken ct)
     {
         bool timerPeriodSet = timeBeginPeriod(1) == 0;
-        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(FrameDurationMs));
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(frameDurationMs));
 
         try
         {
@@ -305,15 +444,19 @@ public sealed class PcAudioFeature : IFeature
             {
                 if (!_streaming) break;
                 ISession? session;
-                lock (_gate) session = _session;
+                OpusAudioCodec? opus;
+                lock (_gate)
+                {
+                    session = _session;
+                    opus = _opusCodec;
+                }
                 if (session is null) continue;
 
                 ulong timestampUs = (ulong)(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() * 1000L);
                 Frame frame;
                 if (_txQueue.TryDequeue(out byte[]? pcmFrame))
                 {
-                    var opus = _opusCodec;
-                    bool useOpus = opus is not null && session.PeerCaps.Contains(OpusAudioCodec.CodecId);
+                    bool useOpus = _preferOpus && opus is not null && session.PeerCaps.Contains(OpusAudioCodec.CodecId);
                     byte[] payload = useOpus ? opus!.EncodePcmBytes(pcmFrame) : pcmFrame;
                     byte kind = useOpus ? FrameKinds.AudioOpus : FrameKinds.Default;
                     _lastCodecTag = useOpus ? OpusAudioCodec.CodecId : Pcm16AudioCodec.CodecId;
@@ -377,10 +520,11 @@ public sealed class PcAudioFeature : IFeature
                 string xport = session?.IsUdpActive == true ? "udp" : "tcp";
 
                 _logger.LogInformation(
-                    "PcAudio(tx {Codec}/{Xport} {Kbps:F1}kbps): fps={Total} audio={Audio} gap={Gap} q={QueueDepth} device='{Device}' rms={Dbfs:F1}dBFS {Bar}",
+                    "PcAudio(tx {Codec}/{Xport} {Kbps:F1}kbps {FrameMs}ms): fps={Total} audio={Audio} gap={Gap} q={QueueDepth} device='{Device}' rms={Dbfs:F1}dBFS {Bar}",
                     _lastCodecTag,
                     xport,
                     kbps,
+                    Volatile.Read(ref _frameDurationMs),
                     audioFrames + gapFrames,
                     audioFrames,
                     gapFrames,

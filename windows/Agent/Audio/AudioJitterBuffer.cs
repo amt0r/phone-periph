@@ -39,19 +39,46 @@ public sealed class AudioJitterBuffer
 
         FrameBytes = frameBytes;
         FrameDurationMs = frameDurationMs;
-        TargetFrames = targetMs / frameDurationMs;
-        MaxFrames = maxMs / frameDurationMs;
-        if (MaxFrames < Math.Max(1, TargetFrames))
-        {
-            throw new ArgumentOutOfRangeException(nameof(maxMs), "maxMs must be >= targetMs");
-        }
+        TargetFrames = ComputeTargetFrames(targetMs, frameDurationMs);
+        MaxFrames = ComputeMaxFrames(maxMs, frameDurationMs, TargetFrames);
         _priming = TargetFrames > 0;
     }
 
     public int FrameBytes { get; }
     public int FrameDurationMs { get; }
-    public int TargetFrames { get; }
-    public int MaxFrames { get; }
+    public int TargetFrames { get; private set; }
+    public int MaxFrames { get; private set; }
+
+    public void Reconfigure(int targetMs, int maxMs)
+    {
+        if (targetMs < 0) throw new ArgumentOutOfRangeException(nameof(targetMs));
+        if (maxMs < FrameDurationMs) throw new ArgumentOutOfRangeException(nameof(maxMs));
+
+        int nextTarget = ComputeTargetFrames(targetMs, FrameDurationMs);
+        int nextMax = ComputeMaxFrames(maxMs, FrameDurationMs, nextTarget);
+
+        lock (_gate)
+        {
+            TargetFrames = nextTarget;
+            MaxFrames = nextMax;
+            while (_queue.Count > MaxFrames)
+            {
+                _queue.Dequeue();
+                _overruns++;
+                _droppedFrames++;
+            }
+            if (TargetFrames == 0)
+            {
+                _priming = false;
+            }
+        }
+    }
+
+    private static int ComputeTargetFrames(int targetMs, int frameDurationMs) =>
+        targetMs <= 0 ? 0 : Math.Max(1, targetMs / frameDurationMs);
+
+    private static int ComputeMaxFrames(int maxMs, int frameDurationMs, int targetFrames) =>
+        Math.Max(Math.Max(1, targetFrames), maxMs / frameDurationMs);
 
     /// <summary>
     /// Enqueues a single audio frame (or an empty/gap frame which becomes silence).

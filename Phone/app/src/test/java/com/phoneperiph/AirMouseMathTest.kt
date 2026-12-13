@@ -158,4 +158,26 @@ class AirMouseMathTest {
         assertEquals(0.toShort(), p3.dy)
         assertEquals(0, p3.buttonsMask)
     }
+
+    @Test
+    fun coalescer_setMinIntervalMsUpdatesRateAndClampsBounds() {
+        val coalescer = MousePacketCoalescer()
+        coalescer.setMinIntervalMs(4)
+
+        coalescer.addMotion(1, 2)
+        assertNotNull(coalescer.pollReady(10_000_000L))
+
+        coalescer.addMotion(3, 4)
+        // 3 ms later (< 4 ms) -> not ready yet
+        assertNull(coalescer.pollReady(13_000_000L))
+        // 4 ms later -> ready!
+        assertNotNull(coalescer.pollReady(14_000_000L))
+
+        coalescer.setMinIntervalMs(16)
+        coalescer.addMotion(5, 6)
+        // 10 ms later (< 16 ms) -> not ready yet
+        assertNull(coalescer.pollReady(24_000_000L))
+        // 16 ms later -> ready!
+        assertNotNull(coalescer.pollReady(30_000_000L))
+    }
 }

@@ -77,19 +77,15 @@ Make sure your phone and PC are on the same LAN Wi-Fi (or connected via USB teth
 
 To switch PCs or re-pair after regenerating the PC certificate, tap **Unpair** on the phone and scan the new QR code.
 
-#### Optional: Link PC Bluetooth / BLE Auto-Connect (`CompanionDeviceManager`)
-After QR pairing, you can associate your PC for `CompanionDeviceManager` presence observation (`LinkService` background wake when the PC appears over Bluetooth/BLE):
-
-1. Make sure Bluetooth is turned **On** on both Windows and Android, and `PhonePeriph.Agent.exe` is running.
-2. On Android, tap **Link PC BLE**.
-3. If the Android picker (`Choose a device to be managed by PhonePeriph`) stays empty or does not list your PC automatically (common on adapters/drivers whose Windows BLE advertisements are not seen over the air):
-   - On Windows, open **Settings -> Bluetooth & devices -> Devices -> More Bluetooth settings** (or run `bthprops.cpl`), check **Discovery -> Allow Bluetooth devices to find this PC**, and click **Apply**.
-   - Re-open **Link PC BLE** on Android, select your PC (`AMT0R`) once it appears, and confirm the prompt (`BLE Auto-Connect: Linked (<PC>, observing)`).
-   - **Important (Privacy & Security):** Uncheck **Allow Bluetooth devices to find this PC** afterward — it is only needed once during initial association and is not required for ongoing use.
-
 ### 5. Using Each Feature
 
-Feature switches (`Mic`, `PC Audio`, `Phone Audio`) are synchronized automatically between both devices (`Local` and `Remote` states are shown in the tray menu, **Show log & settings**, and the phone app).
+Feature switches (`Mic`, `PC Audio`, `Phone Audio`) and quality/latency settings (`Presets`, `Codec`, `Frame Size`, `Bitrates`, `Opus Complexity`, `Opus FEC`, `Jitter Buffer`, `UDP/TCP Media`, `Mouse Poll Interval`) are synchronized automatically between both devices (`Local` and `Remote` states are shown in the tray menu, **Show log & settings**, and the phone app).
+
+- **Quality & Latency Presets (Tray -> Quality Preset, Desktop -> Presets, Phone -> Quality & Latency Settings -> Tune):**
+  - **Low Latency:** `Opus` `10 ms` frames, `48/128 kbps`, complexity `5`, FEC `off`, `20 ms` jitter target, `4 ms` Air Mouse poll.
+  - **Balanced (Default):** `Opus` `20 ms` frames, `32/96 kbps`, complexity `5`, FEC `on`, `60 ms` jitter target, `8 ms` Air Mouse poll.
+  - **High Quality:** `Opus` `20 ms` frames, `96/256 kbps`, complexity `10`, FEC `on`, `60 ms` jitter target, `8 ms` Air Mouse poll.
+  - **Lossless PCM16:** Uncompressed `PCM16` `20 ms` frames over TLS TCP, `40 ms` jitter target, `8 ms` Air Mouse poll (Air Mouse stays on UDP).
 
 - **Mic (Phone -> PC Virtual Mic):**
   1. Toggle **Mic** on from either the PC tray menu, **Show log & settings**, or the phone app.
@@ -169,7 +165,6 @@ Key `config.json` options:
 - **Feature stays in `NeedsUserAction`:** Tap the action button in the Android error banner or notification (**Grant Permission**, **Grant Cast Consent**, or **Start from Foreground**).
 - **Mouse or keyboard stops working in a specific Windows app:** Windows **UIPI** blocks synthetic `SendInput` into elevated (Administrator) windows such as Task Manager or elevated PowerShell when `PhonePeriph.Agent.exe` runs un-elevated. Focus a normal window or run the agent elevated if needed.
 - **Second phone shows `PC busy (<DeviceName>)`:** Another phone is already connected to this PC. Either keep using the active phone (the second phone stays in standby and connects automatically if the first disconnects), or click **Switch to \<Phone\>** in the Windows tray menu or **Show log & settings** window to hand over immediately.
-- **`Link PC BLE` shows no devices (`Looking for a device`):** Open Windows **Settings -> Bluetooth & devices -> Devices -> More Bluetooth settings** (or `bthprops.cpl`), temporarily check **Discovery -> Allow Bluetooth devices to find this PC** so Android's `BluetoothDeviceFilter` can discover the PC during initial association, select your PC on the phone, and **uncheck that option afterward**. *(Note: Some adapters/drivers, such as Realtek `USB\VID_0BDA&PID_4853` driver `1.9.1051.3004`, report BLE advertising `Started` in Windows without transmitting observable BLE beacons over the air; on those PCs use the 1-tap Quick Settings tile `PhonePeriph`.)*
 
 ---
 

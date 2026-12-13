@@ -36,6 +36,7 @@ public sealed class ProtocolSession : ISession, IAsyncDisposable
     private readonly bool _enableUdpMedia;
     private readonly int _preferredUdpPort;
     private readonly string? _peerIpOverride;
+    private readonly Func<string, string, string?>? _peerAdmissionValidator;
 
     private readonly Channel<Frame> _highPriorityQueue = Channel.CreateBounded<Frame>(
         new BoundedChannelOptions(256) { FullMode = BoundedChannelFullMode.Wait });
@@ -56,6 +57,7 @@ public sealed class ProtocolSession : ISession, IAsyncDisposable
 
     private HashSet<string> _peerCaps = new(StringComparer.Ordinal);
     private UdpMediaTransport? _udpTransport;
+    private volatile bool _preferUdpMedia;
     private string? _resolvedPeerIp;
     private long _nextPingId;
     private long _lastRxTicks = Stopwatch.GetTimestamp();
@@ -84,7 +86,8 @@ public sealed class ProtocolSession : ISession, IAsyncDisposable
         TimeSpan? readIdleTimeout = null,
         bool enableUdpMedia = true,
         int preferredUdpPort = ProtocolConstants.DefaultUdpMediaPort,
-        string? peerIpOverride = null)
+        string? peerIpOverride = null,
+        Func<string, string, string?>? peerAdmissionValidator = null)
     {
         _transport = transport ?? throw new ArgumentNullException(nameof(transport));
         _role = role;
@@ -99,18 +102,28 @@ public sealed class ProtocolSession : ISession, IAsyncDisposable
         _rttLogInterval = rttLogInterval ?? TimeSpan.FromSeconds(5);
         _readIdleTimeout = readIdleTimeout ?? TimeSpan.FromSeconds(8);
         _enableUdpMedia = enableUdpMedia;
+        _preferUdpMedia = enableUdpMedia;
         _preferredUdpPort = preferredUdpPort;
         _peerIpOverride = peerIpOverride;
+        _peerAdmissionValidator = peerAdmissionValidator;
     }
 
     public string SessionId { get; }
+    public string? LocalAuthRejectReason { get; private set; }
+    public string? PeerAuthFailReason { get; private set; }
 
     public IReadOnlySet<string> PeerCaps
     {
         get { lock (_stateGate) return _peerCaps; }
     }
 
-    public bool IsUdpActive => _udpTransport?.IsReady == true;
+    public bool IsUdpActive => _preferUdpMedia && _udpTransport?.IsReady == true;
+
+    public bool PreferUdpMedia
+    {
+        get => _preferUdpMedia;
+        set => _preferUdpMedia = value;
+    }
 
     public string? TlsProtocol => _transport.TlsProtocol;
 
@@ -166,7 +179,14 @@ public sealed class ProtocolSession : ISession, IAsyncDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogWarning("Session {SessionId} handshake failed: {Reason}", SessionId, ex.Message);
+            if (LocalAuthRejectReason is not null || ProtocolConstants.IsBusyAuthFailReason(PeerAuthFailReason))
+            {
+                _logger.LogInformation("Session {SessionId} handshake declined: {Reason}", SessionId, ex.Message);
+            }
+            else
+            {
+                _logger.LogWarning("Session {SessionId} handshake failed: {Reason}", SessionId, ex.Message);
+            }
             await CloseAsync($"handshake_failed:{ex.Message}", CancellationToken.None).ConfigureAwait(false);
             return false;
         }
@@ -177,7 +197,8 @@ public sealed class ProtocolSession : ISession, IAsyncDisposable
         if (Volatile.Read(ref _closed) != 0) return;
 
         var udp = _udpTransport;
-        if (udp is not null &&
+        if (_preferUdpMedia &&
+            udp is not null &&
             udp.IsReady &&
             IsUdpEligibleChannel(frame.Channel) &&
             (frame.Flags & ProtocolConstants.FlagReliable) == 0)
@@ -357,6 +378,17 @@ public sealed class ProtocolSession : ISession, IAsyncDisposable
             throw new ProtocolException("invalid_proof");
         }
 
+        if (_peerAdmissionValidator is not null)
+        {
+            string? rejectReason = _peerAdmissionValidator(peerHello.DeviceId, peerHello.DeviceName);
+            if (!string.IsNullOrEmpty(rejectReason))
+            {
+                LocalAuthRejectReason = rejectReason;
+                await SendAuthFailAndWaitAsync(rejectReason, ct).ConfigureAwait(false);
+                throw new ProtocolException($"Peer rejected: {rejectReason}");
+            }
+        }
+
         await SendControlAsync(ControlMessage.AuthOk.Instance, ct).ConfigureAwait(false);
         await AwaitHandshakeMessageAsync<ControlMessage.AuthOk>("AuthOk", ct).ConfigureAwait(false);
 
@@ -426,6 +458,7 @@ public sealed class ProtocolSession : ISession, IAsyncDisposable
             if (msg is ControlMessage.Unknown) continue;
             if (msg is ControlMessage.AuthFail fail)
             {
+                PeerAuthFailReason = fail.Reason;
                 throw new ProtocolException($"Peer AuthFail: {fail.Reason}");
             }
             if (msg is T match) return match;

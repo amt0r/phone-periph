@@ -134,7 +134,7 @@ Sent when handshake validation or `AuthProof` verification fails, immediately be
   "reason": "invalid_proof"
 }
 ```
-- `reason` (string, required): Diagnostic reason code/message (e.g., `"invalid_proof"`, `"unsupported_version"`, `"invalid_nonce"`).
+- `reason` (string, required): Diagnostic reason code/message (e.g., `"invalid_proof"`, `"unsupported_version"`, `"invalid_nonce"`, `"busy"`, `"busy:<activePeerName>"`).
 
 #### 5. `Ping`
 Keepalive / round-trip latency probe.
@@ -207,15 +207,44 @@ Synchronizes shared configuration state between peers.
   "version": 7,
   "updatedBy": "pc-win11-01",
   "doc": {
-    "micGainDb": 0,
-    "airMouseSensitivity": 1.25,
-    "autoConnect": true
+    "features": {
+      "mic": { "enabled": false, "source": "MIC", "gain": 1.0 },
+      "pcAudio": { "enabled": false },
+      "phoneAudio": { "enabled": false }
+    },
+    "audio": {
+      "codec": "opus",
+      "frameDurationMs": 20,
+      "micBitrateKbps": 32,
+      "audioBitrateKbps": 96,
+      "opusComplexity": 5,
+      "opusFec": true,
+      "jitterTargetMs": 60
+    },
+    "transport": {
+      "preferUdpMedia": true
+    },
+    "mouse": {
+      "sensitivity": 1.0,
+      "deadzone": 0.05,
+      "pollIntervalMs": 8
+    },
+    "keyboard": {}
   }
 }
 ```
 - `version` (integer, required, `64`-bit integer): Monotonic settings revision number.
 - `updatedBy` (string, required): `deviceId` (or role tag) of the peer that produced this revision.
-- `doc` (JSON object, required): Arbitrary settings key/value object.
+- `doc` (JSON object, required): Synchronized settings object. Unknown fields at any nesting level MUST be preserved. Normalized fields:
+  - `audio.codec`: `"opus"` (default) or `"pcm16"`.
+  - `audio.frameDurationMs`: `10`, `20` (default), or `40` ms.
+  - `audio.micBitrateKbps`: `16..128` (default `32`).
+  - `audio.audioBitrateKbps`: `32..256` (default `96`).
+  - `audio.opusComplexity`: `0..10` (default `5`).
+  - `audio.opusFec`: boolean (default `true`).
+  - `audio.jitterTargetMs`: `20..160` ms (default `60`).
+  - `transport.preferUdpMedia`: boolean (default `true`; when `false`, media channels route over TLS TCP).
+  - `mouse.pollIntervalMs`: `4..32` ms (default `8`).
 
 #### 11. `Bye`
 Graceful session termination notification sent before closing the transport.
@@ -225,7 +254,7 @@ Graceful session termination notification sent before closing the transport.
   "reason": "user_disconnect"
 }
 ```
-- `reason` (string, optional on decode / defaults to `""`): Human-readable disconnect reason.
+- `reason` (string, optional on decode / defaults to `""`): Human-readable disconnect reason (e.g., `"user_disconnect"`, `"replaced_by_new_session"`, `"migrated_to_usb"`, `"switched_to_other_device"`, `"pc_shutdown"`). When the PC agent exits or Windows shuts down, it sends `"pc_shutdown"` so the Android peripheral can automatically stop its foreground service.
 
 #### 12. `UdpOffer` (`v2`)
 Sent over authenticated TLS TCP right after `AuthOk` to advertise the sender's encrypted UDP media port.
@@ -278,8 +307,9 @@ Notes:
 5. Each side decodes the peer's `AuthProof.proof` (must decode to exactly `32` bytes) and compares it to `expectedProof` using a **constant-time byte comparison**:
    - Kotlin/JVM: `java.security.MessageDigest.isEqual(expected, actual)`
    - C#/.NET: `System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(expected, actual)`
-6. If equal, the verifier sends `AuthOk`. If unequal or invalid Base64/length, it sends `AuthFail("invalid_proof")` and closes the connection.
-7. Application feature frames (`channels 1..5`) and `StartFeature` / `StopFeature` / `Settings` MUST NOT be accepted until both sides have completed mutual authentication (`AuthOk` sent and received).
+6. If unequal or invalid Base64/length, the verifier sends `AuthFail("invalid_proof")` and closes the connection. If equal, the responder MAY apply an admission check before sending `AuthOk`: if another peer with a **different** `deviceId` already holds the active session (or an active switch reservation), the responder leaves the active session untouched, sends `AuthFail("busy:<activePeerName>")` (or `AuthFail("busy")`), and closes the candidate connection without incrementing failed-auth rate limits. Connections carrying the **same** `deviceId` as the active peer remain permitted for seamless transport handover.
+7. If admitted, the verifier sends `AuthOk`.
+8. Application feature frames (`channels 1..5`) and `StartFeature` / `StopFeature` / `Settings` MUST NOT be accepted until both sides have completed mutual authentication (`AuthOk` sent and received).
 
 ---
 
@@ -306,18 +336,19 @@ Notes:
   - `2` (`pcAudio`): PC audio -> Phone speaker.
   - `3` (`phoneAudio`): Phone playback audio -> PC speakers.
 - **Format:** Raw **PCM16 little-endian interleaved** signed 16-bit samples (`i16` LE). For stereo (`channels = 2`), sample order is `[Left0, Right0, Left1, Right1, ...]`.
-- **Frame Duration:** Each non-empty audio frame MUST contain **exactly 20 ms** of audio:
+- **Frame Duration:** Each non-empty audio frame contains `frameDurationMs` of audio (`20 ms` default; `v2` synchronized settings allow `10`, `20`, or `40 ms`):
   ```text
-  samplesPerChannel = sampleRate * 20 / 1000
+  samplesPerChannel = sampleRate * frameDurationMs / 1000
   payloadBytes      = samplesPerChannel * channels * 2
   ```
-  Common frame sizes:
+  Common 20 ms frame sizes:
   - `48000 Hz`, `1 ch`, `pcm16`: `960 * 1 * 2 = 1920` bytes
   - `48000 Hz`, `2 ch`, `pcm16`: `960 * 2 * 2 = 3840` bytes
   - `44100 Hz`, `1 ch`, `pcm16`: `882 * 1 * 2 = 1764` bytes
   - `44100 Hz`, `2 ch`, `pcm16`: `882 * 2 * 2 = 3528` bytes
   - `16000 Hz`, `1 ch`, `pcm16`: `320 * 1 * 2 = 640` bytes
-- **Stream Declaration:** `sampleRate`, `channels`, and `codec` (`"pcm16"`; `"opus"` reserved) MUST be declared in `StartFeature.params` before streaming begins on that channel.
+  At `48000 Hz` for `10 ms` / `40 ms`: mono PCM16 is `960` / `3840` bytes; stereo PCM16 is `1920` / `7680` bytes.
+- **Stream Declaration:** `sampleRate`, `channels`, and `codec` (`"pcm16"` or `"opus"`) MUST be declared in `StartFeature.params` before streaming begins on that channel (or negotiated via synchronized `Settings.doc.audio`).
 - **Gap / Silence Marker:** Header `flags` bit 0 (`0x0001`). When set, the payload MAY be empty (`payloadLength == 0`), signaling a 20 ms comfort-silence/gap interval without wasting bandwidth.
 
 ---
@@ -416,6 +447,10 @@ This worked example encodes a control `Ping` frame (`id = 42`) sent at `timestam
   1. **Priority 1 (`usb-wake`):** PC sends signed `UsbWakePacket` UDP beacons to the USB tether gateway on port `47803` (`PPW2 || u16_le(len) || json || HMAC-SHA256(secret, ...)`).
   2. **Priority 2 (`tls-saved`):** Saved/QR PC IPv4 hosts (`:47801`).
   3. **Priority 3 (`mdns-pc`):** PC advertises `_phoneperiph-pc._tcp` (`v=2`, `tls=1`, `deviceId`, `fp`).
+- **Single-Active-Phone Exclusivity & PC-Initiated Switch:**
+  - The PC holds an exclusive session lock keyed by the authenticated peer's `Hello.deviceId`.
+  - A new connection with the **same `deviceId`** (e.g., `tls-lan` -> `tls-usb` migration or fast reconnect) replaces the previous session seamlessly without stopping features.
+  - Any second paired phone with a **different `deviceId`** is rejected pre-`AuthOk` with `AuthFail("busy:<activePeerName>")` and enters a 5 s standby retry loop (`PC busy (<name>)`), leaving the first phone uninterrupted. The PC records waiting phones (`30 s` TTL) and allows the user to switch devices from the Windows UI, which closes the active phone with `Bye("switched_to_other_device")` and holds a `20 s` switch reservation for the selected target `deviceId`.
 
 ### 10.2 QR Pairing URI (`phoneperiph://pair`)
 ```text
@@ -423,10 +458,11 @@ phoneperiph://pair?v=2&id=<pcDeviceId>&name=<pcName>&host=<primaryIp>&port=47801
 ```
 
 ### 10.3 Opus Audio (`kind = 1`)
-- Audio channels (`1`, `2`, `3`) continue using 20 ms framing at `48000 Hz` (`960` samples/channel).
-- When `"opus"` is present in peer `Hello.caps`, senders encode 20 ms PCM16 into a single raw RFC 6716 Opus packet with `kind = 1`:
-  - Channel `1` (`mic`, mono): `OPUS_APPLICATION_VOIP`, `32 kbps`, `complexity = 5`, in-band FEC enabled.
-  - Channels `2`, `3` (`pcAudio`, `phoneAudio`, stereo): `OPUS_APPLICATION_AUDIO`, `96 kbps`, `complexity = 5`, in-band FEC enabled.
+- Audio channels (`1`, `2`, `3`) use `48000 Hz` framing (`10 ms` = `480` samples/ch, `20 ms` = `960` samples/ch default, `40 ms` = `1920` samples/ch) configured via synchronized `Settings.doc.audio`.
+- When `"opus"` is present in peer `Hello.caps` and `audio.codec == "opus"`, senders encode PCM16 into a single raw RFC 6716 Opus packet with `kind = 1` (selecting `"pcm16"` sends `kind = 0` raw PCM16 frames, which travel over TLS TCP whenever `encodedFrame.size > 1200` bytes):
+  - Channel `1` (`mic`, mono): `OPUS_APPLICATION_VOIP`, default `32 kbps` (configurable `16..128 kbps`), default `complexity = 5` (`0..10`), in-band FEC configurable (default enabled).
+  - Channels `2`, `3` (`pcAudio`, `phoneAudio`, stereo): `OPUS_APPLICATION_AUDIO`, default `96 kbps` (configurable `32..256 kbps`), default `complexity = 5` (`0..10`), in-band FEC configurable (default enabled).
+- Receivers also honor synchronized `audio.jitterTargetMs` (`20..160 ms`), `transport.preferUdpMedia` (live UDP vs TLS TCP routing for media channels), and `mouse.pollIntervalMs` (`4..32 ms`).
 
 ### 10.4 Encrypted UDP Media Channel (`:47802`, `AES-256-GCM`)
 - **Key Derivation:** After `AuthOk`, when `negotiatedVersion >= 2` and `"udp"` is in `caps`:

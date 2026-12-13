@@ -6,7 +6,7 @@ import io.github.jaredmdobson.concentus.OpusDecoder
 import io.github.jaredmdobson.concentus.OpusEncoder
 
 /**
- * RFC 6716 Opus codec powered by Concentus (pure JVM, 20 ms frames at 48 kHz).
+ * RFC 6716 Opus codec powered by Concentus (pure JVM, 10/20/40 ms frames at 48 kHz).
  */
 class OpusAudioCodec(
     val sampleRate: Int = 48_000,
@@ -14,11 +14,19 @@ class OpusAudioCodec(
     val bitrate: Int = 96_000,
     application: OpusApplication = OpusApplication.OPUS_APPLICATION_AUDIO,
     complexity: Int = 5,
+    val frameDurationMs: Int = ProtocolConstants.AUDIO_FRAME_DURATION_MS,
+    useInbandFec: Boolean = true,
 ) : AudioCodec {
+
+    init {
+        require(frameDurationMs == 10 || frameDurationMs == 20 || frameDurationMs == 40) {
+            "frameDurationMs must be 10, 20, or 40, got $frameDurationMs"
+        }
+    }
 
     override val id: String = CODEC_ID
 
-    private val frameSizePerChannel: Int = (sampleRate * ProtocolConstants.AUDIO_FRAME_DURATION_MS) / 1000 // 960
+    private val frameSizePerChannel: Int = (sampleRate * frameDurationMs) / 1000
     val pcmFrameBytes: Int = frameSizePerChannel * channels * 2
 
     private val encodeLock = Any()
@@ -26,16 +34,25 @@ class OpusAudioCodec(
 
     private val encoder: OpusEncoder = OpusEncoder(sampleRate, channels, application).apply {
         this.bitrate = this@OpusAudioCodec.bitrate
-        this.complexity = complexity
-        this.useInbandFEC = true
-        this.packetLossPercent = 2
+        this.complexity = complexity.coerceIn(0, 10)
+        this.useInbandFEC = useInbandFec
+        this.packetLossPercent = if (useInbandFec) 2 else 0
     }
 
     private val decoder: OpusDecoder = OpusDecoder(sampleRate, channels)
 
     private val encodeShorts = ShortArray(frameSizePerChannel * channels)
     private val encodeBytes = ByteArray(MAX_OPUS_PACKET_BYTES)
-    private val decodeShorts = ShortArray(frameSizePerChannel * channels)
+    private val decodeShorts = ShortArray(MAX_DECODE_SAMPLES_PER_CHANNEL * channels)
+
+    fun updateEncoderConfig(bitrate: Int, complexity: Int, useInbandFec: Boolean) {
+        synchronized(encodeLock) {
+            encoder.bitrate = bitrate
+            encoder.complexity = complexity.coerceIn(0, 10)
+            encoder.useInbandFEC = useInbandFec
+            encoder.packetLossPercent = if (useInbandFec) 2 else 0
+        }
+    }
 
     override fun encode(pcm16: ShortArray): ByteArray {
         val expectedSamples = frameSizePerChannel * channels
@@ -61,14 +78,30 @@ class OpusAudioCodec(
 
     override fun decode(payload: ByteArray): ShortArray {
         synchronized(decodeLock) {
-            val decodedPerChannel = decoder.decode(payload, 0, payload.size, decodeShorts, 0, frameSizePerChannel, false)
+            val decodedPerChannel = decoder.decode(
+                payload,
+                0,
+                payload.size,
+                decodeShorts,
+                0,
+                MAX_DECODE_SAMPLES_PER_CHANNEL,
+                false
+            )
             return decodeShorts.copyOf(decodedPerChannel * channels)
         }
     }
 
     fun decodeToPcmBytes(opusPayload: ByteArray): ByteArray {
         synchronized(decodeLock) {
-            val decodedPerChannel = decoder.decode(opusPayload, 0, opusPayload.size, decodeShorts, 0, frameSizePerChannel, false)
+            val decodedPerChannel = decoder.decode(
+                opusPayload,
+                0,
+                opusPayload.size,
+                decodeShorts,
+                0,
+                MAX_DECODE_SAMPLES_PER_CHANNEL,
+                false
+            )
             val totalSamples = decodedPerChannel * channels
             val pcmBytes = ByteArray(totalSamples * 2)
             Pcm16AudioCodec.pcm16ToBytes(decodeShorts, pcmBytes, totalSamples)
@@ -94,11 +127,36 @@ class OpusAudioCodec(
     companion object {
         const val CODEC_ID = "opus"
         const val MAX_OPUS_PACKET_BYTES = 1275
+        private const val MAX_DECODE_SAMPLES_PER_CHANNEL = 2880 // 60 ms at 48 kHz
 
-        fun createForMic(): OpusAudioCodec =
-            OpusAudioCodec(48_000, 1, 32_000, OpusApplication.OPUS_APPLICATION_VOIP, complexity = 5)
+        fun createForMic(
+            frameDurationMs: Int = ProtocolConstants.AUDIO_FRAME_DURATION_MS,
+            bitrate: Int = 32_000,
+            complexity: Int = 5,
+            useInbandFec: Boolean = true,
+        ): OpusAudioCodec = OpusAudioCodec(
+            sampleRate = 48_000,
+            channels = 1,
+            bitrate = bitrate,
+            application = OpusApplication.OPUS_APPLICATION_VOIP,
+            complexity = complexity,
+            frameDurationMs = frameDurationMs,
+            useInbandFec = useInbandFec,
+        )
 
-        fun createForStereoAudio(): OpusAudioCodec =
-            OpusAudioCodec(48_000, 2, 96_000, OpusApplication.OPUS_APPLICATION_AUDIO, complexity = 5)
+        fun createForStereoAudio(
+            frameDurationMs: Int = ProtocolConstants.AUDIO_FRAME_DURATION_MS,
+            bitrate: Int = 96_000,
+            complexity: Int = 5,
+            useInbandFec: Boolean = true,
+        ): OpusAudioCodec = OpusAudioCodec(
+            sampleRate = 48_000,
+            channels = 2,
+            bitrate = bitrate,
+            application = OpusApplication.OPUS_APPLICATION_AUDIO,
+            complexity = complexity,
+            frameDurationMs = frameDurationMs,
+            useInbandFec = useInbandFec,
+        )
     }
 }

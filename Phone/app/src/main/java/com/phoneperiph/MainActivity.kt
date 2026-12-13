@@ -1,11 +1,7 @@
 package com.phoneperiph
 
 import android.Manifest
-import android.app.Activity
-import android.companion.AssociationInfo
-import android.companion.CompanionDeviceManager
 import android.content.Intent
-import android.content.IntentSender
 import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
@@ -16,12 +12,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -74,7 +71,10 @@ import com.phoneperiph.feature.PcAudioFeature
 import com.phoneperiph.feature.PhoneAudioFeature
 import com.phoneperiph.feature.UserActionReason
 import com.phoneperiph.feature.formatFeatureStateShort
+import com.phoneperiph.protocol.AudioParams
 import com.phoneperiph.protocol.MouseEvent
+import com.phoneperiph.protocol.SettingsDocument
+import com.phoneperiph.protocol.SettingsPreset
 import com.phoneperiph.service.LinkService
 import com.phoneperiph.session.RttStats
 import com.phoneperiph.session.SessionState
@@ -202,65 +202,6 @@ private fun MainScreen(
     ) { result ->
         mediaProjectionPromptInFlight = false
         viewModel.onMediaProjectionConsentResult(result.resultCode, result.data)
-    }
-
-    val companionAssociationLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartIntentSenderForResult()
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            val assoc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                result.data?.getParcelableExtra(
-                    CompanionDeviceManager.EXTRA_ASSOCIATION,
-                    AssociationInfo::class.java
-                )
-            } else {
-                null
-            }
-            viewModel.onCompanionAssociated(assoc)
-        } else {
-            viewModel.onCompanionAssociationError("Cancelled by user (code=${result.resultCode})")
-        }
-    }
-
-    val startCompanionBleLink: () -> Unit = {
-        val mgr = viewModel.getCompanionPresenceManager()
-        val cdm = mgr.getManager()
-        if (!mgr.isSupported() || cdm == null) {
-            viewModel.onCompanionAssociationError("CompanionDeviceManager unsupported on this Android version")
-        } else {
-            val request = mgr.buildBleAssociationRequest(state.pairingConfig.pcName)
-            val callback = object : CompanionDeviceManager.Callback() {
-                override fun onAssociationPending(intentSender: IntentSender) {
-                    runCatching {
-                        companionAssociationLauncher.launch(
-                            IntentSenderRequest.Builder(intentSender).build()
-                        )
-                    }.onFailure { t ->
-                        viewModel.onCompanionAssociationError(t.message ?: t.javaClass.simpleName)
-                    }
-                }
-
-                @Deprecated("Deprecated in API 33")
-                @Suppress("OVERRIDE_DEPRECATION")
-                override fun onDeviceFound(chooserLauncher: IntentSender) {
-                    onAssociationPending(chooserLauncher)
-                }
-
-                override fun onAssociationCreated(associationInfo: AssociationInfo) {
-                    viewModel.onCompanionAssociated(associationInfo)
-                }
-
-                override fun onFailure(error: CharSequence?) {
-                    viewModel.onCompanionAssociationError(error?.toString() ?: "no matching PC BLE beacon found")
-                }
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                cdm.associate(request, ContextCompat.getMainExecutor(context), callback)
-            } else {
-                @Suppress("DEPRECATION")
-                cdm.associate(request, callback, null)
-            }
-        }
     }
 
     val launchPermissionsPrompt: () -> Unit = {
@@ -399,6 +340,16 @@ private fun MainScreen(
                     onMicGainChange = viewModel::setMicGain,
                     onMouseSensitivityChange = viewModel::setMouseSensitivity,
                     onMouseDeadzoneChange = viewModel::setMouseDeadzone,
+                    onApplyPreset = viewModel::applySettingsPreset,
+                    onAudioCodecChange = viewModel::setAudioCodec,
+                    onAudioFrameDurationChange = viewModel::setAudioFrameDurationMs,
+                    onMicBitrateChange = viewModel::setMicBitrateKbps,
+                    onAudioBitrateChange = viewModel::setAudioBitrateKbps,
+                    onOpusComplexityChange = viewModel::setOpusComplexity,
+                    onOpusFecChange = viewModel::setOpusFec,
+                    onJitterTargetChange = viewModel::setJitterTargetMs,
+                    onPreferUdpMediaChange = viewModel::setPreferUdpMedia,
+                    onMousePollIntervalChange = viewModel::setMousePollIntervalMs,
                     onOpenAirMouse = { currentScreen = AppScreen.AIR_MOUSE },
                     onOpenKeyboard = { currentScreen = AppScreen.KEYBOARD },
                     onResolveUserAction = handleUserAction,
@@ -412,8 +363,6 @@ private fun MainScreen(
                             .onFailure { err -> viewModel.logBatterySettingsError(err) }
                     },
                     onScanQr = startQrScan,
-                    onLinkCompanionBle = startCompanionBleLink,
-                    onUnlinkCompanionBle = viewModel::unlinkCompanionBle,
                     onOpenPasteUri = {
                         pasteUriText = ""
                         showPasteUriDialog = true
@@ -532,14 +481,22 @@ private fun MainContent(
     onMicGainChange: (Double) -> Unit,
     onMouseSensitivityChange: (Double) -> Unit,
     onMouseDeadzoneChange: (Double) -> Unit,
+    onApplyPreset: (SettingsPreset) -> Unit,
+    onAudioCodecChange: (String) -> Unit,
+    onAudioFrameDurationChange: (Int) -> Unit,
+    onMicBitrateChange: (Int) -> Unit,
+    onAudioBitrateChange: (Int) -> Unit,
+    onOpusComplexityChange: (Int) -> Unit,
+    onOpusFecChange: (Boolean) -> Unit,
+    onJitterTargetChange: (Int) -> Unit,
+    onPreferUdpMediaChange: (Boolean) -> Unit,
+    onMousePollIntervalChange: (Int) -> Unit,
     onOpenAirMouse: () -> Unit,
     onOpenKeyboard: () -> Unit,
     onResolveUserAction: (String, UserActionReason) -> Unit,
     onRefreshInterfaces: () -> Unit,
     onOpenOverlaySettings: () -> Unit,
     onScanQr: () -> Unit,
-    onLinkCompanionBle: () -> Unit,
-    onUnlinkCompanionBle: () -> Unit,
     onOpenPasteUri: () -> Unit,
     onClearPairing: () -> Unit,
     onOpenBatterySettings: () -> Unit
@@ -575,6 +532,11 @@ private fun MainContent(
     } else {
         "Unpaired"
     }
+    val audioSummary = if (settings.audioCodec == AudioParams.CODEC_OPUS) {
+        "opus ${settings.audioFrameDurationMs}ms ${settings.micBitrateKbps}/${settings.audioBitrateKbps}kbps c${settings.opusComplexity} fec=${if (settings.opusFec) "on" else "off"}"
+    } else {
+        "pcm16 ${settings.audioFrameDurationMs}ms"
+    }
     val statusText = buildString {
         append(if (state.serviceStatus.running) "Service: RUNNING" else "Service: STOPPED")
         state.serviceStatus.listeningPort?.let { append(" (:$it)") }
@@ -589,6 +551,8 @@ private fun MainContent(
         append(" | UDP: ${if (state.serviceStatus.udpActive) "ready" else "off"}")
         append(" | RTT(60s): $rttSummary")
         append("\n")
+        append("Audio: $audioSummary | JB=${settings.jitterTargetMs}ms | Media=${if (settings.transportPreferUdpMedia) "UDP" else "TCP"} | Mouse=${settings.mousePollIntervalMs}ms")
+        append("\n")
         append("IPs: $ifaceSummary")
         append("\n")
         append("Settings v${settings.version} (by $shortUpdatedBy) | Features: $featuresSummary")
@@ -598,6 +562,8 @@ private fun MainContent(
         append(" | Overlay=${state.permissionSummary.overlayPermissionGranted}")
         append(" | BatOptIgnored=${state.serviceStatus.ignoringBatteryOptimizations}")
     }
+
+    var qualityPanelExpanded by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier,
@@ -684,41 +650,6 @@ private fun MainContent(
             )
 
             // HID Screens (auto-start mouse/keyboard feature via screen lifecycle)
-            // QR Pairing + Paste URI + Clear Pairing
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Button(
-                    onClick = onScanQr,
-                    modifier = Modifier.weight(1.4f)
-                ) {
-                    Text("Scan QR to Pair", fontSize = 12.sp)
-                }
-                OutlinedButton(
-                    onClick = onOpenPasteUri,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("Paste URI", fontSize = 12.sp)
-                }
-                if (state.pairingConfig.pinnedCertFingerprint.isNotBlank()) {
-                    OutlinedButton(
-                        onClick = onClearPairing,
-                        modifier = Modifier.weight(0.9f)
-                    ) {
-                        Text("Unpair", fontSize = 12.sp)
-                    }
-                }
-            }
-
-            state.pairingMessage?.let { msg ->
-                Text(
-                    text = msg,
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -738,41 +669,6 @@ private fun MainContent(
             }
 
             // Mouse numeric fields
-            // QR Pairing + Paste URI + Clear Pairing
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Button(
-                    onClick = onScanQr,
-                    modifier = Modifier.weight(1.4f)
-                ) {
-                    Text("Scan QR to Pair", fontSize = 12.sp)
-                }
-                OutlinedButton(
-                    onClick = onOpenPasteUri,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("Paste URI", fontSize = 12.sp)
-                }
-                if (state.pairingConfig.pinnedCertFingerprint.isNotBlank()) {
-                    OutlinedButton(
-                        onClick = onClearPairing,
-                        modifier = Modifier.weight(0.9f)
-                    ) {
-                        Text("Unpair", fontSize = 12.sp)
-                    }
-                }
-            }
-
-            state.pairingMessage?.let { msg ->
-                Text(
-                    text = msg,
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -791,40 +687,22 @@ private fun MainContent(
                 )
             }
 
-            // QR Pairing + Paste URI + Clear Pairing
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Button(
-                    onClick = onScanQr,
-                    modifier = Modifier.weight(1.4f)
-                ) {
-                    Text("Scan QR to Pair", fontSize = 12.sp)
-                }
-                OutlinedButton(
-                    onClick = onOpenPasteUri,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("Paste URI", fontSize = 12.sp)
-                }
-                if (state.pairingConfig.pinnedCertFingerprint.isNotBlank()) {
-                    OutlinedButton(
-                        onClick = onClearPairing,
-                        modifier = Modifier.weight(0.9f)
-                    ) {
-                        Text("Unpair", fontSize = 12.sp)
-                    }
-                }
-            }
-
-            state.pairingMessage?.let { msg ->
-                Text(
-                    text = msg,
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
+            // Collapsible Quality & Latency Settings panel (synced with PC)
+            QualityAndLatencySection(
+                settings = settings,
+                expanded = qualityPanelExpanded,
+                onToggleExpand = { qualityPanelExpanded = !qualityPanelExpanded },
+                onApplyPreset = onApplyPreset,
+                onAudioCodecChange = onAudioCodecChange,
+                onAudioFrameDurationChange = onAudioFrameDurationChange,
+                onMicBitrateChange = onMicBitrateChange,
+                onAudioBitrateChange = onAudioBitrateChange,
+                onOpusComplexityChange = onOpusComplexityChange,
+                onOpusFecChange = onOpusFecChange,
+                onJitterTargetChange = onJitterTargetChange,
+                onPreferUdpMediaChange = onPreferUdpMediaChange,
+                onMousePollIntervalChange = onMousePollIntervalChange
+            )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -843,41 +721,6 @@ private fun MainContent(
                     label = { Text("Secret") },
                     singleLine = true,
                     modifier = Modifier.weight(1f)
-                )
-            }
-
-            // QR Pairing + Paste URI + Clear Pairing
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Button(
-                    onClick = onScanQr,
-                    modifier = Modifier.weight(1.4f)
-                ) {
-                    Text("Scan QR to Pair", fontSize = 12.sp)
-                }
-                OutlinedButton(
-                    onClick = onOpenPasteUri,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("Paste URI", fontSize = 12.sp)
-                }
-                if (state.pairingConfig.pinnedCertFingerprint.isNotBlank()) {
-                    OutlinedButton(
-                        onClick = onClearPairing,
-                        modifier = Modifier.weight(0.9f)
-                    ) {
-                        Text("Unpair", fontSize = 12.sp)
-                    }
-                }
-            }
-
-            state.pairingMessage?.let { msg ->
-                Text(
-                    text = msg,
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.primary
                 )
             }
 
@@ -944,38 +787,6 @@ private fun MainContent(
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.primary
                 )
-            }
-
-            if (state.companionPresence.supported) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        val cp = state.companionPresence
-                        val bleSummary = when {
-                            cp.associated && cp.observing -> "Linked (${cp.deviceLabel ?: "PC"}, observing)"
-                            cp.associated -> "Linked (${cp.deviceLabel ?: "PC"}, inactive)"
-                            else -> "Not linked"
-                        }
-                        Text(text = "BLE Auto-Connect: $bleSummary", fontWeight = FontWeight.Medium, fontSize = 12.sp)
-                        cp.lastEvent?.let { ev ->
-                            Text(text = "Last event: $ev", fontSize = 10.sp, lineHeight = 12.sp)
-                        }
-                    }
-                    Button(onClick = onLinkCompanionBle) {
-                        Text(if (state.companionPresence.associated) "Re-link BLE" else "Link PC BLE", fontSize = 11.sp)
-                    }
-                    if (state.companionPresence.associated) {
-                        OutlinedButton(onClick = onUnlinkCompanionBle) {
-                            Text("Unlink", fontSize = 11.sp)
-                        }
-                    }
-                }
             }
 
             Row(
@@ -1050,6 +861,277 @@ private fun MainContent(
                     modifier = Modifier.padding(vertical = 1.dp)
                 )
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun QualityAndLatencySection(
+    settings: SettingsDocument,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
+    onApplyPreset: (SettingsPreset) -> Unit,
+    onAudioCodecChange: (String) -> Unit,
+    onAudioFrameDurationChange: (Int) -> Unit,
+    onMicBitrateChange: (Int) -> Unit,
+    onAudioBitrateChange: (Int) -> Unit,
+    onOpusComplexityChange: (Int) -> Unit,
+    onOpusFecChange: (Boolean) -> Unit,
+    onJitterTargetChange: (Int) -> Unit,
+    onPreferUdpMediaChange: (Boolean) -> Unit,
+    onMousePollIntervalChange: (Int) -> Unit,
+) {
+    val isOpus = settings.audioCodec == AudioParams.CODEC_OPUS
+    val summary = "${settings.audioCodec} ${settings.audioFrameDurationMs}ms | JB=${settings.jitterTargetMs}ms | ${if (settings.transportPreferUdpMedia) "UDP" else "TCP"} | Mouse=${settings.mousePollIntervalMs}ms"
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Quality & Latency Settings",
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp
+                )
+                Text(
+                    text = summary,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp,
+                    lineHeight = 12.sp
+                )
+            }
+            TextButton(onClick = onToggleExpand) {
+                Text(if (expanded) "Hide" else "Tune", fontSize = 12.sp)
+            }
+        }
+
+        if (expanded) {
+            Text(text = "Presets", fontSize = 11.sp, fontWeight = FontWeight.Medium)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                CompactChoiceButton(
+                    label = "Low Lat",
+                    selected = false,
+                    onClick = { onApplyPreset(SettingsPreset.LOW_LATENCY) },
+                    modifier = Modifier.weight(1f)
+                )
+                CompactChoiceButton(
+                    label = "Balanced",
+                    selected = false,
+                    onClick = { onApplyPreset(SettingsPreset.BALANCED) },
+                    modifier = Modifier.weight(1f)
+                )
+                CompactChoiceButton(
+                    label = "HQ",
+                    selected = false,
+                    onClick = { onApplyPreset(SettingsPreset.HIGH_QUALITY) },
+                    modifier = Modifier.weight(1f)
+                )
+                CompactChoiceButton(
+                    label = "PCM16",
+                    selected = false,
+                    onClick = { onApplyPreset(SettingsPreset.LOSSLESS_PCM16) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(text = "Codec:", fontSize = 11.sp, modifier = Modifier.width(48.dp))
+                CompactChoiceButton(
+                    label = "Opus",
+                    selected = isOpus,
+                    onClick = { onAudioCodecChange(AudioParams.CODEC_OPUS) },
+                    modifier = Modifier.weight(1f)
+                )
+                CompactChoiceButton(
+                    label = "PCM16",
+                    selected = !isOpus,
+                    onClick = { onAudioCodecChange(AudioParams.CODEC_PCM16) },
+                    modifier = Modifier.weight(1f)
+                )
+                Text(text = "Media:", fontSize = 11.sp)
+                CompactChoiceButton(
+                    label = "UDP",
+                    selected = settings.transportPreferUdpMedia,
+                    onClick = { onPreferUdpMediaChange(true) },
+                    modifier = Modifier.weight(0.9f)
+                )
+                CompactChoiceButton(
+                    label = "TCP",
+                    selected = !settings.transportPreferUdpMedia,
+                    onClick = { onPreferUdpMediaChange(false) },
+                    modifier = Modifier.weight(0.9f)
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(text = "Frame:", fontSize = 11.sp, modifier = Modifier.width(48.dp))
+                for (ms in listOf(10, 20, 40)) {
+                    CompactChoiceButton(
+                        label = "${ms}ms",
+                        selected = settings.audioFrameDurationMs == ms,
+                        onClick = { onAudioFrameDurationChange(ms) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(text = "Mouse:", fontSize = 11.sp, modifier = Modifier.width(48.dp))
+                for (ms in listOf(4, 8, 16)) {
+                    CompactChoiceButton(
+                        label = "${ms}ms",
+                        selected = settings.mousePollIntervalMs == ms,
+                        onClick = { onMousePollIntervalChange(ms) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            if (isOpus) {
+                Text(text = "Mic Bitrate (kbps)", fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    for (kbps in listOf(24, 32, 48, 64, 96, 128)) {
+                        CompactChoiceButton(
+                            label = "$kbps",
+                            selected = settings.micBitrateKbps == kbps,
+                            onClick = { onMicBitrateChange(kbps) }
+                        )
+                    }
+                }
+
+                Text(text = "Stereo Audio Bitrate (kbps)", fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    for (kbps in listOf(64, 96, 128, 192, 256)) {
+                        CompactChoiceButton(
+                            label = "$kbps",
+                            selected = settings.audioBitrateKbps == kbps,
+                            onClick = { onAudioBitrateChange(kbps) }
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Jitter: ${settings.jitterTargetMs}ms",
+                    fontSize = 11.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedButton(
+                    onClick = {
+                        onJitterTargetChange((settings.jitterTargetMs - 10).coerceAtLeast(SettingsDocument.MIN_JITTER_TARGET_MS))
+                    },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                ) {
+                    Text("-10", fontSize = 11.sp)
+                }
+                OutlinedButton(
+                    onClick = {
+                        onJitterTargetChange((settings.jitterTargetMs + 10).coerceAtMost(SettingsDocument.MAX_JITTER_TARGET_MS))
+                    },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                ) {
+                    Text("+10", fontSize = 11.sp)
+                }
+            }
+
+            if (isOpus) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Opus Complexity: ${settings.opusComplexity}",
+                        fontSize = 11.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            onOpusComplexityChange((settings.opusComplexity - 1).coerceAtLeast(SettingsDocument.MIN_OPUS_COMPLEXITY))
+                        },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                    ) {
+                        Text("-1", fontSize = 11.sp)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            onOpusComplexityChange((settings.opusComplexity + 1).coerceAtMost(SettingsDocument.MAX_OPUS_COMPLEXITY))
+                        },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                    ) {
+                        Text("+1", fontSize = 11.sp)
+                    }
+                    Text(text = "FEC", fontSize = 11.sp)
+                    Switch(
+                        checked = settings.opusFec,
+                        onCheckedChange = onOpusFecChange
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactChoiceButton(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (selected) {
+        Button(
+            onClick = onClick,
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+            modifier = modifier
+        ) {
+            Text(label, fontSize = 11.sp, maxLines = 1)
+        }
+    } else {
+        OutlinedButton(
+            onClick = onClick,
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+            modifier = modifier
+        ) {
+            Text(label, fontSize = 11.sp, maxLines = 1)
         }
     }
 }

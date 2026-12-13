@@ -47,7 +47,8 @@ class StandardAudioCaptureBackend @Inject constructor(
     override fun startCapture(
         sampleRate: Int,
         channels: Int,
-        audioSource: Int
+        audioSource: Int,
+        frameDurationMs: Int
     ): Flow<ByteArray> = callbackFlow {
         if (!isAvailable()) {
             close(SecurityException("RECORD_AUDIO permission not granted"))
@@ -60,7 +61,7 @@ class StandardAudioCaptureBackend @Inject constructor(
             AudioFormat.CHANNEL_IN_STEREO
         }
         val encoding = AudioFormat.ENCODING_PCM_16BIT
-        val samplesPerChannel = (sampleRate * ProtocolConstants.AUDIO_FRAME_DURATION_MS) / 1000
+        val samplesPerChannel = (sampleRate * frameDurationMs) / 1000
         val frameBytes = samplesPerChannel * channels * 2
 
         val minBuf = AudioRecord.getMinBufferSize(sampleRate, channelConfig, encoding)
@@ -103,7 +104,7 @@ class StandardAudioCaptureBackend @Inject constructor(
                 record.startRecording()
                 logBuffer.i(
                     TAG,
-                    "AudioRecord started: rate=${sampleRate}Hz ch=$channels source=$sourceLabel " +
+                    "AudioRecord started: rate=${sampleRate}Hz ch=$channels frameMs=$frameDurationMs source=$sourceLabel " +
                         "bufBytes=$bufferSize (min=$minBuf, >=4x=${frameBytes * 4}) frameBytes=$frameBytes"
                 )
 

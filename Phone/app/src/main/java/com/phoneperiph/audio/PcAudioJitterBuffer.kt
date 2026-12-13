@@ -33,10 +33,12 @@ class PcAudioJitterBuffer(
     maxMs: Int = 250,
     private val driftHoldMs: Int = 2000
 ) {
-    val targetFrames: Int = targetMs / frameDurationMs
-    val maxFrames: Int = maxMs / frameDurationMs
-    private val highThresholdMs: Int = targetMs + 40
-    private val lowThresholdMs: Int = targetMs - 30
+    var targetFrames: Int = computeTargetFrames(targetMs, frameDurationMs)
+        private set
+    var maxFrames: Int = computeMaxFrames(maxMs, frameDurationMs, targetFrames)
+        private set
+    private var highThresholdMs: Int = targetMs + 40
+    private var lowThresholdMs: Int = maxOf(0, targetMs - 30)
 
     private val lock = Any()
     private val queue = ArrayDeque<ByteArray>()
@@ -59,7 +61,39 @@ class PcAudioJitterBuffer(
     init {
         require(frameBytes > 0) { "frameBytes must be > 0" }
         require(frameDurationMs > 0) { "frameDurationMs must be > 0" }
-        require(maxFrames >= maxOf(1, targetFrames)) { "maxMs must be >= targetMs" }
+        require(targetMs >= 0) { "targetMs must be >= 0" }
+        require(maxMs >= frameDurationMs) { "maxMs must be >= frameDurationMs" }
+    }
+
+    fun reconfigure(targetMs: Int, maxMs: Int) {
+        require(targetMs >= 0) { "targetMs must be >= 0" }
+        require(maxMs >= frameDurationMs) { "maxMs must be >= frameDurationMs" }
+        val nextTargetFrames = computeTargetFrames(targetMs, frameDurationMs)
+        val nextMaxFrames = computeMaxFrames(maxMs, frameDurationMs, nextTargetFrames)
+        synchronized(lock) {
+            targetFrames = nextTargetFrames
+            maxFrames = nextMaxFrames
+            highThresholdMs = targetMs + 40
+            lowThresholdMs = maxOf(0, targetMs - 30)
+            aboveMs = 0
+            belowMs = 0
+            while (queue.size > maxFrames) {
+                queue.removeFirst()
+                overruns++
+                droppedFrames++
+            }
+            if (targetFrames == 0) {
+                priming = false
+            }
+        }
+    }
+
+    companion object {
+        private fun computeTargetFrames(targetMs: Int, frameDurationMs: Int): Int =
+            if (targetMs <= 0) 0 else maxOf(1, targetMs / frameDurationMs)
+
+        private fun computeMaxFrames(maxMs: Int, frameDurationMs: Int, targetFrames: Int): Int =
+            maxOf(maxOf(1, targetFrames), maxMs / frameDurationMs)
     }
 
     /**

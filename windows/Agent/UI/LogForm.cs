@@ -4,7 +4,6 @@ using PhonePeriph.Agent.Config;
 using PhonePeriph.Agent.Features;
 using PhonePeriph.Agent.Logging;
 using PhonePeriph.Agent.Session;
-using PhonePeriph.Agent.Transport;
 using PhonePeriph.Protocol;
 
 namespace PhonePeriph.Agent.UI;
@@ -16,7 +15,6 @@ public sealed class LogForm : Form
     private readonly ConnectionManager _connectionManager;
     private readonly FeatureOrchestrator _orchestrator;
     private readonly QrPairingForm _qrPairingForm;
-    private readonly PcBleAdvertiser _bleAdvertiser;
     private readonly ILogger<LogForm> _logger;
 
     private readonly Label _statusLabel;
@@ -29,6 +27,15 @@ public sealed class LogForm : Form
     private readonly NumericUpDown _micGainNumeric;
     private readonly NumericUpDown _mouseSensitivityNumeric;
     private readonly NumericUpDown _mouseDeadzoneNumeric;
+    private readonly ComboBox _mousePollCombo;
+    private readonly ComboBox _audioCodecCombo;
+    private readonly ComboBox _frameDurationCombo;
+    private readonly ComboBox _mediaTransportCombo;
+    private readonly ComboBox _micBitrateCombo;
+    private readonly ComboBox _audioBitrateCombo;
+    private readonly NumericUpDown _jitterTargetNumeric;
+    private readonly NumericUpDown _opusComplexityNumeric;
+    private readonly CheckBox _opusFecCheckBox;
     private readonly TextBox _logBox;
     private readonly Button _switchPhoneButton;
     private Panel? _secretPanel;
@@ -42,7 +49,6 @@ public sealed class LogForm : Form
         ConnectionManager connectionManager,
         FeatureOrchestrator orchestrator,
         QrPairingForm qrPairingForm,
-        PcBleAdvertiser bleAdvertiser,
         ILogger<LogForm> logger)
     {
         _logBuffer = logBuffer;
@@ -50,12 +56,11 @@ public sealed class LogForm : Form
         _connectionManager = connectionManager;
         _orchestrator = orchestrator;
         _qrPairingForm = qrPairingForm;
-        _bleAdvertiser = bleAdvertiser;
         _logger = logger;
 
         Text = "PhonePeriph Agent — Log & Settings";
-        Size = new Size(920, 600);
-        MinimumSize = new Size(680, 420);
+        Size = new Size(980, 660);
+        MinimumSize = new Size(760, 480);
         StartPosition = FormStartPosition.CenterScreen;
 
         var topPanel = new Panel
@@ -214,6 +219,19 @@ public sealed class LogForm : Form
             _ = RunSettingsUpdateAsync(() => _orchestrator.SetMouseDeadzoneAsync(dz));
         };
 
+        var mousePollLabel = new Label { Text = "Mouse Poll (ms):", AutoSize = true, Margin = new Padding(12, 5, 4, 0) };
+        _mousePollCombo = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            Width = 64
+        };
+        _mousePollCombo.Items.AddRange([4, 8, 16]);
+        _mousePollCombo.SelectedIndexChanged += (_, _) =>
+        {
+            if (_suppressUiEvents || _mousePollCombo.SelectedItem is not int ms) return;
+            _ = RunSettingsUpdateAsync(() => _orchestrator.SetMousePollIntervalMsAsync(ms));
+        };
+
         var pairQrButton = new Button
         {
             Text = "Pair Phone (QR)",
@@ -256,9 +274,145 @@ public sealed class LogForm : Form
         mouseBar.Controls.Add(_mouseSensitivityNumeric);
         mouseBar.Controls.Add(deadzoneLabel);
         mouseBar.Controls.Add(_mouseDeadzoneNumeric);
+        mouseBar.Controls.Add(mousePollLabel);
+        mouseBar.Controls.Add(_mousePollCombo);
         mouseBar.Controls.Add(pairQrButton);
         mouseBar.Controls.Add(_switchPhoneButton);
         stack.Controls.Add(mouseBar);
+
+        var qualityPresetBar = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            Margin = new Padding(0, 2, 0, 2)
+        };
+
+        var presetLabel = new Label { Text = "Presets:", AutoSize = true, Margin = new Padding(0, 5, 4, 0) };
+        var lowLatBtn = new Button { Text = "Low Latency", AutoSize = true, Margin = new Padding(0, 1, 4, 0) };
+        lowLatBtn.Click += (_, _) => _ = RunSettingsUpdateAsync(() => _orchestrator.ApplyPresetAsync(SettingsPreset.LowLatency));
+        var balancedBtn = new Button { Text = "Balanced", AutoSize = true, Margin = new Padding(0, 1, 4, 0) };
+        balancedBtn.Click += (_, _) => _ = RunSettingsUpdateAsync(() => _orchestrator.ApplyPresetAsync(SettingsPreset.Balanced));
+        var hqBtn = new Button { Text = "High Quality", AutoSize = true, Margin = new Padding(0, 1, 4, 0) };
+        hqBtn.Click += (_, _) => _ = RunSettingsUpdateAsync(() => _orchestrator.ApplyPresetAsync(SettingsPreset.HighQuality));
+        var pcmBtn = new Button { Text = "Lossless PCM16", AutoSize = true, Margin = new Padding(0, 1, 10, 0) };
+        pcmBtn.Click += (_, _) => _ = RunSettingsUpdateAsync(() => _orchestrator.ApplyPresetAsync(SettingsPreset.LosslessPcm16));
+
+        var codecLabel = new Label { Text = "Codec:", AutoSize = true, Margin = new Padding(4, 5, 4, 0) };
+        _audioCodecCombo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 72 };
+        _audioCodecCombo.Items.AddRange(["opus", "pcm16"]);
+        _audioCodecCombo.SelectedIndexChanged += (_, _) =>
+        {
+            if (_suppressUiEvents || _audioCodecCombo.SelectedItem is not string codec) return;
+            _ = RunSettingsUpdateAsync(() => _orchestrator.SetAudioCodecAsync(codec));
+        };
+
+        var frameLabel = new Label { Text = "Frame:", AutoSize = true, Margin = new Padding(8, 5, 4, 0) };
+        _frameDurationCombo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 72 };
+        _frameDurationCombo.Items.AddRange(["10 ms", "20 ms", "40 ms"]);
+        _frameDurationCombo.SelectedIndexChanged += (_, _) =>
+        {
+            if (_suppressUiEvents || _frameDurationCombo.SelectedItem is not string label) return;
+            int ms = label.StartsWith("10", StringComparison.Ordinal) ? 10 : label.StartsWith("40", StringComparison.Ordinal) ? 40 : 20;
+            _ = RunSettingsUpdateAsync(() => _orchestrator.SetAudioFrameDurationMsAsync(ms));
+        };
+
+        var mediaLabel = new Label { Text = "Media:", AutoSize = true, Margin = new Padding(8, 5, 4, 0) };
+        _mediaTransportCombo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 66 };
+        _mediaTransportCombo.Items.AddRange(["UDP", "TCP"]);
+        _mediaTransportCombo.SelectedIndexChanged += (_, _) =>
+        {
+            if (_suppressUiEvents || _mediaTransportCombo.SelectedItem is not string mode) return;
+            _ = RunSettingsUpdateAsync(() => _orchestrator.SetPreferUdpMediaAsync(string.Equals(mode, "UDP", StringComparison.Ordinal)));
+        };
+
+        qualityPresetBar.Controls.Add(presetLabel);
+        qualityPresetBar.Controls.Add(lowLatBtn);
+        qualityPresetBar.Controls.Add(balancedBtn);
+        qualityPresetBar.Controls.Add(hqBtn);
+        qualityPresetBar.Controls.Add(pcmBtn);
+        qualityPresetBar.Controls.Add(codecLabel);
+        qualityPresetBar.Controls.Add(_audioCodecCombo);
+        qualityPresetBar.Controls.Add(frameLabel);
+        qualityPresetBar.Controls.Add(_frameDurationCombo);
+        qualityPresetBar.Controls.Add(mediaLabel);
+        qualityPresetBar.Controls.Add(_mediaTransportCombo);
+        stack.Controls.Add(qualityPresetBar);
+
+        var audioTuningBar = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            Margin = new Padding(0, 2, 0, 2)
+        };
+
+        var micBrLabel = new Label { Text = "Mic kbps:", AutoSize = true, Margin = new Padding(0, 5, 4, 0) };
+        _micBitrateCombo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 64 };
+        _micBitrateCombo.Items.AddRange([24, 32, 48, 64, 96, 128]);
+        _micBitrateCombo.SelectedIndexChanged += (_, _) =>
+        {
+            if (_suppressUiEvents || _micBitrateCombo.SelectedItem is not int kbps) return;
+            _ = RunSettingsUpdateAsync(() => _orchestrator.SetMicBitrateKbpsAsync(kbps));
+        };
+
+        var audioBrLabel = new Label { Text = "Audio kbps:", AutoSize = true, Margin = new Padding(10, 5, 4, 0) };
+        _audioBitrateCombo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 68 };
+        _audioBitrateCombo.Items.AddRange([64, 96, 128, 192, 256]);
+        _audioBitrateCombo.SelectedIndexChanged += (_, _) =>
+        {
+            if (_suppressUiEvents || _audioBitrateCombo.SelectedItem is not int kbps) return;
+            _ = RunSettingsUpdateAsync(() => _orchestrator.SetAudioBitrateKbpsAsync(kbps));
+        };
+
+        var jbLabel = new Label { Text = "Jitter (ms):", AutoSize = true, Margin = new Padding(10, 5, 4, 0) };
+        _jitterTargetNumeric = new NumericUpDown
+        {
+            Minimum = SettingsDocument.MinJitterTargetMs,
+            Maximum = SettingsDocument.MaxJitterTargetMs,
+            Increment = 10,
+            Width = 64
+        };
+        _jitterTargetNumeric.ValueChanged += (_, _) =>
+        {
+            if (_suppressUiEvents) return;
+            int ms = (int)_jitterTargetNumeric.Value;
+            _ = RunSettingsUpdateAsync(() => _orchestrator.SetJitterTargetMsAsync(ms));
+        };
+
+        var compLabel = new Label { Text = "Complexity:", AutoSize = true, Margin = new Padding(10, 5, 4, 0) };
+        _opusComplexityNumeric = new NumericUpDown
+        {
+            Minimum = SettingsDocument.MinOpusComplexity,
+            Maximum = SettingsDocument.MaxOpusComplexity,
+            Increment = 1,
+            Width = 54
+        };
+        _opusComplexityNumeric.ValueChanged += (_, _) =>
+        {
+            if (_suppressUiEvents) return;
+            int comp = (int)_opusComplexityNumeric.Value;
+            _ = RunSettingsUpdateAsync(() => _orchestrator.SetOpusComplexityAsync(comp));
+        };
+
+        _opusFecCheckBox = new CheckBox { Text = "Opus FEC", AutoSize = true, Margin = new Padding(10, 4, 0, 0) };
+        _opusFecCheckBox.CheckedChanged += (_, _) =>
+        {
+            if (_suppressUiEvents) return;
+            bool fec = _opusFecCheckBox.Checked;
+            _ = RunSettingsUpdateAsync(() => _orchestrator.SetOpusFecAsync(fec));
+        };
+
+        audioTuningBar.Controls.Add(micBrLabel);
+        audioTuningBar.Controls.Add(_micBitrateCombo);
+        audioTuningBar.Controls.Add(audioBrLabel);
+        audioTuningBar.Controls.Add(_audioBitrateCombo);
+        audioTuningBar.Controls.Add(jbLabel);
+        audioTuningBar.Controls.Add(_jitterTargetNumeric);
+        audioTuningBar.Controls.Add(compLabel);
+        audioTuningBar.Controls.Add(_opusComplexityNumeric);
+        audioTuningBar.Controls.Add(_opusFecCheckBox);
+        stack.Controls.Add(audioTuningBar);
 
         if (!string.IsNullOrEmpty(_configStore.FirstRunSecret))
         {
@@ -288,7 +442,6 @@ public sealed class LogForm : Form
         _connectionManager.WaitingPeersChanged += OnWaitingPeersChanged;
         _orchestrator.SettingsChanged += OnSettingsChanged;
         _orchestrator.StatesChanged += OnOrchestratorStatesChanged;
-        _bleAdvertiser.StatusChanged += OnBleStatusChanged;
 
         Load += async (_, _) =>
         {
@@ -317,7 +470,6 @@ public sealed class LogForm : Form
         _connectionManager.WaitingPeersChanged -= OnWaitingPeersChanged;
         _orchestrator.SettingsChanged -= OnSettingsChanged;
         _orchestrator.StatesChanged -= OnOrchestratorStatesChanged;
-        _bleAdvertiser.StatusChanged -= OnBleStatusChanged;
         base.OnFormClosing(e);
     }
 
@@ -413,7 +565,7 @@ public sealed class LogForm : Form
                 ? $"  |  Peer: {st.PeerName}"
                 : string.Empty;
             _statusLabel.Text =
-                $"State: {st.State} [{transport}/{secTag}]{peerTag}  |  BLE: {_bleAdvertiser.StatusSummary}  |  Host: {host}  |  Name: {cfg.DeviceName}  |  Settings v{settings.Version} (by {shortBy})";
+                $"State: {st.State} [{transport}/{secTag}]{peerTag}  |  Host: {host}  |  Name: {cfg.DeviceName}  |  Settings v{settings.Version} (by {shortBy})";
             UpdateFeaturesLabel();
             RefreshSwitchPhoneButton();
         }
@@ -444,9 +596,6 @@ public sealed class LogForm : Form
     }
 
     private void OnConnectionStatusChanged(ConnectionStatus status) =>
-        RunOnUi(() => _ = RefreshHeaderAsync());
-
-    private void OnBleStatusChanged(string statusSummary) =>
         RunOnUi(() => _ = RefreshHeaderAsync());
 
     private void OnSettingsChanged(SettingsDocument settings) =>
@@ -489,11 +638,53 @@ public sealed class LogForm : Form
             _micGainNumeric.Value = ClampDecimal((decimal)settings.MicGain, _micGainNumeric.Minimum, _micGainNumeric.Maximum);
             _mouseSensitivityNumeric.Value = ClampDecimal((decimal)settings.MouseSensitivity, _mouseSensitivityNumeric.Minimum, _mouseSensitivityNumeric.Maximum);
             _mouseDeadzoneNumeric.Value = ClampDecimal((decimal)settings.MouseDeadzone, _mouseDeadzoneNumeric.Minimum, _mouseDeadzoneNumeric.Maximum);
+
+            SelectComboValueOrClosest(_mousePollCombo, settings.MousePollIntervalMs);
+
+            int codecIdx = _audioCodecCombo.Items.IndexOf(settings.AudioCodec);
+            _audioCodecCombo.SelectedIndex = codecIdx >= 0 ? codecIdx : 0;
+
+            string frameLabel = $"{settings.AudioFrameDurationMs} ms";
+            int frameIdx = _frameDurationCombo.Items.IndexOf(frameLabel);
+            _frameDurationCombo.SelectedIndex = frameIdx >= 0 ? frameIdx : 1;
+
+            _mediaTransportCombo.SelectedIndex = settings.TransportPreferUdpMedia ? 0 : 1;
+
+            SelectComboValueOrClosest(_micBitrateCombo, settings.MicBitrateKbps);
+            SelectComboValueOrClosest(_audioBitrateCombo, settings.AudioBitrateKbps);
+            _jitterTargetNumeric.Value = ClampDecimal(settings.JitterTargetMs, _jitterTargetNumeric.Minimum, _jitterTargetNumeric.Maximum);
+            _opusComplexityNumeric.Value = ClampDecimal(settings.OpusComplexity, _opusComplexityNumeric.Minimum, _opusComplexityNumeric.Maximum);
+            _opusFecCheckBox.Checked = settings.OpusFec;
+
+            bool isOpus = string.Equals(settings.AudioCodec, AudioParams.CodecOpus, StringComparison.OrdinalIgnoreCase);
+            _micBitrateCombo.Enabled = isOpus;
+            _audioBitrateCombo.Enabled = isOpus;
+            _opusComplexityNumeric.Enabled = isOpus;
+            _opusFecCheckBox.Enabled = isOpus;
         }
         finally
         {
             _suppressUiEvents = false;
         }
+    }
+
+    private static void SelectComboValueOrClosest(ComboBox combo, int target)
+    {
+        int bestIdx = 0;
+        int bestDiff = int.MaxValue;
+        for (int i = 0; i < combo.Items.Count; i++)
+        {
+            if (combo.Items[i] is int val)
+            {
+                int diff = Math.Abs(val - target);
+                if (diff < bestDiff)
+                {
+                    bestDiff = diff;
+                    bestIdx = i;
+                }
+            }
+        }
+        combo.SelectedIndex = bestIdx;
     }
 
     private static decimal ClampDecimal(decimal val, decimal min, decimal max) =>

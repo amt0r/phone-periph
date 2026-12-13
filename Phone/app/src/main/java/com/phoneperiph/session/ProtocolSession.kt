@@ -66,8 +66,14 @@ class ProtocolSession(
     private val enableUdpMedia: Boolean = true,
     private val preferredUdpPort: Int = ProtocolConstants.DEFAULT_UDP_MEDIA_PORT,
     private val peerIpOverride: String? = null,
-    private val onAuthFailed: ((String) -> Unit)? = null
+    private val onAuthFailed: ((String) -> Unit)? = null,
+    private val peerAdmissionValidator: ((peerDeviceId: String, peerDeviceName: String) -> String?)? = null
 ) : Session {
+
+    @Volatile var localAuthRejectReason: String? = null
+        private set
+    @Volatile var peerAuthFailReason: String? = null
+        private set
 
     private val sessionJob = SupervisorJob(parentScope?.coroutineContext?.get(Job))
     private val scope = CoroutineScope(sessionJob + Dispatchers.Default)
@@ -84,9 +90,10 @@ class ProtocolSession(
 
     @Volatile private var udpTransport: UdpMediaTransport? = null
     @Volatile private var resolvedPeerIp: String? = null
+    @Volatile override var preferUdpMedia: Boolean = enableUdpMedia
 
     override val isUdpActive: Boolean
-        get() = udpTransport?.isReady == true
+        get() = preferUdpMedia && udpTransport?.isReady == true
 
     override val tlsProtocol: String?
         get() = transport.tlsProtocol
@@ -139,8 +146,14 @@ class ProtocolSession(
             false
         } catch (t: Throwable) {
             val reason = t.message ?: t::class.simpleName ?: "handshake_error"
-            log('W', TAG, "Session $sessionId handshake failed: $reason")
-            onAuthFailed?.invoke(reason)
+            val isPolicyOrBusy = localAuthRejectReason != null ||
+                ProtocolConstants.isBusyAuthFailReason(peerAuthFailReason)
+            if (isPolicyOrBusy) {
+                log('I', TAG, "Session $sessionId handshake declined: $reason")
+            } else {
+                log('W', TAG, "Session $sessionId handshake failed: $reason")
+                onAuthFailed?.invoke(reason)
+            }
             close("handshake_failed:$reason")
             false
         }
@@ -149,7 +162,8 @@ class ProtocolSession(
     override suspend fun sendFrame(frame: Frame) {
         if (closed.get()) return
         val udp = udpTransport
-        if (udp != null &&
+        if (preferUdpMedia &&
+            udp != null &&
             udp.isReady &&
             isUdpEligibleChannel(frame.channel) &&
             (frame.flags and ProtocolConstants.FLAG_RELIABLE) == 0
@@ -261,6 +275,13 @@ class ProtocolSession(
             throw ProtocolException("invalid_proof")
         }
 
+        val rejectReason = peerAdmissionValidator?.invoke(peerHello.deviceId, peerHello.deviceName)
+        if (!rejectReason.isNullOrEmpty()) {
+            localAuthRejectReason = rejectReason
+            sendAuthFailAndWait(rejectReason)
+            throw ProtocolException("Peer rejected: $rejectReason")
+        }
+
         sendControl(ControlMessage.AuthOk)
         awaitHandshakeMessage<ControlMessage.AuthOk>("AuthOk")
 
@@ -314,7 +335,10 @@ class ProtocolSession(
                 ?: throw ProtocolException("Connection closed while awaiting $expected")
             when (msg) {
                 is ControlMessage.Unknown -> continue
-                is ControlMessage.AuthFail -> throw ProtocolException("Peer AuthFail: ${msg.reason}")
+                is ControlMessage.AuthFail -> {
+                    peerAuthFailReason = msg.reason
+                    throw ProtocolException("Peer AuthFail: ${msg.reason}")
+                }
                 is T -> return msg
                 else -> {
                     sendAuthFailAndWait("unexpected_message")

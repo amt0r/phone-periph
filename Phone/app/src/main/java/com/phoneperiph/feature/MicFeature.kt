@@ -10,6 +10,8 @@ import com.phoneperiph.protocol.AudioParams
 import com.phoneperiph.protocol.Channels
 import com.phoneperiph.protocol.Frame
 import com.phoneperiph.protocol.FrameKinds
+import com.phoneperiph.protocol.ProtocolConstants
+import com.phoneperiph.protocol.SettingsDocument
 import com.phoneperiph.service.MicForegroundController
 import com.phoneperiph.session.Session
 import kotlinx.coroutines.CancellationException
@@ -70,6 +72,11 @@ class MicFeature @Inject constructor(
     val audioSource: StateFlow<MicAudioSource> = _audioSource.asStateFlow()
 
     @Volatile private var gainMultiplier: Double = 1.0
+    @Volatile private var preferOpus: Boolean = true
+    @Volatile private var currentFrameDurationMs: Int = SettingsDocument.DEFAULT_AUDIO_FRAME_DURATION_MS
+    @Volatile private var currentMicBitrateKbps: Int = SettingsDocument.DEFAULT_MIC_BITRATE_KBPS
+    @Volatile private var currentOpusComplexity: Int = SettingsDocument.DEFAULT_OPUS_COMPLEXITY
+    @Volatile private var currentOpusFec: Boolean = SettingsDocument.DEFAULT_OPUS_FEC
     @Volatile private var activeSession: Session? = null
     private var captureJob: Job? = null
     private var statsJob: Job? = null
@@ -88,25 +95,80 @@ class MicFeature @Inject constructor(
     }
 
     suspend fun updateSettings(source: MicAudioSource, gain: Double) {
+        updateSettings(
+            source = source,
+            gain = gain,
+            audioCodec = if (preferOpus) AudioParams.CODEC_OPUS else AudioParams.CODEC_PCM16,
+            frameDurationMs = currentFrameDurationMs,
+            micBitrateKbps = currentMicBitrateKbps,
+            opusComplexity = currentOpusComplexity,
+            opusFec = currentOpusFec
+        )
+    }
+
+    suspend fun updateSettings(
+        source: MicAudioSource,
+        gain: Double,
+        audioCodec: String,
+        frameDurationMs: Int,
+        micBitrateKbps: Int,
+        opusComplexity: Int,
+        opusFec: Boolean,
+    ) {
         val clampedGain = gain.coerceIn(0.0, 4.0)
+        val normalizedCodec = SettingsDocument.normalizeAudioCodec(audioCodec)
+        val normalizedFrameMs = SettingsDocument.normalizeFrameDurationMs(frameDurationMs)
+        val clampedBitrateKbps = micBitrateKbps.coerceIn(
+            SettingsDocument.MIN_MIC_BITRATE_KBPS,
+            SettingsDocument.MAX_MIC_BITRATE_KBPS
+        )
+        val clampedComplexity = opusComplexity.coerceIn(
+            SettingsDocument.MIN_OPUS_COMPLEXITY,
+            SettingsDocument.MAX_OPUS_COMPLEXITY
+        )
+
         val sourceChanged: Boolean
+        val frameDurationChanged: Boolean
         val sessionToRestart: Session?
         mutex.withLock {
             gainMultiplier = clampedGain
+            preferOpus = (normalizedCodec == AudioParams.CODEC_OPUS)
+            currentMicBitrateKbps = clampedBitrateKbps
+            currentOpusComplexity = clampedComplexity
+            currentOpusFec = opusFec
+
             sourceChanged = _audioSource.value != source
             if (sourceChanged) {
                 _audioSource.value = source
                 logBuffer.i(TAG, "Mic audio source updated to ${source.label} (gain=$clampedGain)")
             }
-            sessionToRestart = if (sourceChanged && captureJob?.isActive == true) activeSession else null
+
+            frameDurationChanged = currentFrameDurationMs != normalizedFrameMs
+            if (frameDurationChanged) {
+                currentFrameDurationMs = normalizedFrameMs
+                opusCodec = null
+                logBuffer.i(TAG, "Mic frame duration updated to ${normalizedFrameMs}ms")
+            } else {
+                opusCodec?.updateEncoderConfig(clampedBitrateKbps * 1000, clampedComplexity, opusFec)
+            }
+
+            sessionToRestart = if ((sourceChanged || frameDurationChanged) && captureJob?.isActive == true) {
+                activeSession
+            } else {
+                null
+            }
         }
 
         if (sessionToRestart != null) {
             stopCaptureOnlyLocked()
+            val reason = when {
+                frameDurationChanged -> "frame_duration:${normalizedFrameMs}ms"
+                else -> "source_changed:${source.label}"
+            }
             startStreamingInternal(
                 params = AudioParams(DEFAULT_SAMPLE_RATE, DEFAULT_CHANNELS, AudioParams.CODEC_PCM16),
                 session = sessionToRestart,
-                trigger = "source_changed:${source.label}"
+                trigger = reason
             )
         }
     }
@@ -172,19 +234,32 @@ class MicFeature @Inject constructor(
             }
 
             val source = _audioSource.value
+            val frameMs = currentFrameDurationMs
             framesSentThisSec.set(0L)
             totalFramesSent.set(0L)
             txWireBytesThisSec.set(0L)
             lastCodecTag = Pcm16AudioCodec.CODEC_ID
             lastRmsDbfs = -96.0
-            val codec = opusCodec ?: OpusAudioCodec.createForMic().also { opusCodec = it }
-            codec.reset()
+            val existingCodec = opusCodec
+            val codec = if (existingCodec != null && existingCodec.frameDurationMs == frameMs) {
+                existingCodec.also {
+                    it.updateEncoderConfig(currentMicBitrateKbps * 1000, currentOpusComplexity, currentOpusFec)
+                    it.reset()
+                }
+            } else {
+                OpusAudioCodec.createForMic(
+                    frameDurationMs = frameMs,
+                    bitrate = currentMicBitrateKbps * 1000,
+                    complexity = currentOpusComplexity,
+                    useInbandFec = currentOpusFec
+                ).also { opusCodec = it }
+            }
 
             transition(FeatureState.Active)
 
             captureJob = scope.launch(Dispatchers.IO) {
                 try {
-                    backend.startCapture(params.sampleRate, params.channels, source.androidSource)
+                    backend.startCapture(params.sampleRate, params.channels, source.androidSource, frameMs)
                         .collect { rawFrame ->
                             val currentGain = gainMultiplier
                             val pcmFrame = if (abs(currentGain - 1.0) > 1e-4) {
@@ -195,7 +270,7 @@ class MicFeature @Inject constructor(
                             lastRmsDbfs = computeRmsDbfs(pcmFrame)
                             val currentSession = activeSession
                             if (currentSession != null) {
-                                val useOpus = currentSession.peerCaps.contains(OpusAudioCodec.CODEC_ID)
+                                val useOpus = preferOpus && currentSession.peerCaps.contains(OpusAudioCodec.CODEC_ID)
                                 val payload = if (useOpus) codec.encodePcmBytes(pcmFrame) else pcmFrame
                                 val kind = if (useOpus) FrameKinds.AUDIO_OPUS else FrameKinds.DEFAULT
                                 lastCodecTag = if (useOpus) OpusAudioCodec.CODEC_ID else Pcm16AudioCodec.CODEC_ID
@@ -242,10 +317,11 @@ class MicFeature @Inject constructor(
                         TAG,
                         String.format(
                             Locale.US,
-                            "Mic(%s/%s %.1fkbps gain=%.2f): fps=%d total=%d rms=%.1fdBFS",
+                            "Mic(%s/%s %.1fkbps %dms gain=%.2f): fps=%d total=%d rms=%.1fdBFS",
                             source.label,
                             sessionState,
                             kbps,
+                            currentFrameDurationMs,
                             gainMultiplier,
                             fps,
                             total,

@@ -235,4 +235,82 @@ public sealed class SettingsSyncTests
         Assert.Equal(7, roundtripped.ContentDoc["features"]!["mic"]!["extra"]!.GetValue<int>());
         Assert.True(roundtripped.ContentDoc["keyboard"]!["future"]!.GetValue<bool>());
     }
+
+    [Fact]
+    public void AudioTransportMouseExtendedSettings_NormalizeClampPresetsAndPreserveUnknownFields()
+    {
+        const string raw = """
+            {
+              "version": 12,
+              "updatedBy": "phone-01",
+              "audio": {
+                "codec": "PCM16",
+                "frameDurationMs": 15,
+                "micBitrateKbps": 999,
+                "audioBitrateKbps": 10,
+                "opusComplexity": 99,
+                "opusFec": false,
+                "jitterTargetMs": 5,
+                "customAudio": "keep-audio"
+              },
+              "transport": {
+                "preferUdpMedia": false,
+                "customTransport": 123
+              },
+              "mouse": {
+                "sensitivity": 1.5,
+                "deadzone": 0.04,
+                "pollIntervalMs": 1
+              }
+            }
+            """;
+
+        var normalized = SettingsDocument.FromStorageJsonString(raw);
+        Assert.Equal("pcm16", normalized.AudioCodec);
+        Assert.Equal(20, normalized.AudioFrameDurationMs);
+        Assert.Equal(128, normalized.MicBitrateKbps);
+        Assert.Equal(32, normalized.AudioBitrateKbps);
+        Assert.Equal(10, normalized.OpusComplexity);
+        Assert.False(normalized.OpusFec);
+        Assert.Equal(20, normalized.JitterTargetMs);
+        Assert.False(normalized.TransportPreferUdpMedia);
+        Assert.Equal(4, normalized.MousePollIntervalMs);
+
+        byte[] wireBytes = ControlJson.Encode(normalized.ToControlMessage());
+        var roundtripped = SettingsDocument.FromControlMessage(Assert.IsType<ControlMessage.Settings>(ControlJson.Decode(wireBytes)));
+        Assert.Equal("keep-audio", roundtripped.ContentDoc["audio"]!["customAudio"]!.GetValue<string>());
+        Assert.Equal(123, roundtripped.ContentDoc["transport"]!["customTransport"]!.GetValue<int>());
+
+        var lowLat = roundtripped.WithPreset("pc-01", SettingsPreset.LowLatency);
+        Assert.Equal(13L, lowLat.Version);
+        Assert.Equal("opus", lowLat.AudioCodec);
+        Assert.Equal(10, lowLat.AudioFrameDurationMs);
+        Assert.Equal(48, lowLat.MicBitrateKbps);
+        Assert.Equal(128, lowLat.AudioBitrateKbps);
+        Assert.Equal(5, lowLat.OpusComplexity);
+        Assert.False(lowLat.OpusFec);
+        Assert.Equal(20, lowLat.JitterTargetMs);
+        Assert.True(lowLat.TransportPreferUdpMedia);
+        Assert.Equal(4, lowLat.MousePollIntervalMs);
+
+        var hq = lowLat.WithPreset("pc-01", SettingsPreset.HighQuality);
+        Assert.Equal("opus", hq.AudioCodec);
+        Assert.Equal(20, hq.AudioFrameDurationMs);
+        Assert.Equal(96, hq.MicBitrateKbps);
+        Assert.Equal(256, hq.AudioBitrateKbps);
+        Assert.Equal(10, hq.OpusComplexity);
+        Assert.True(hq.OpusFec);
+        Assert.Equal(60, hq.JitterTargetMs);
+        Assert.Equal(8, hq.MousePollIntervalMs);
+
+        var pcm = hq.WithPreset("phone-01", SettingsPreset.LosslessPcm16);
+        Assert.Equal("pcm16", pcm.AudioCodec);
+        Assert.Equal(40, pcm.JitterTargetMs);
+
+        var balanced = pcm.WithPreset("phone-01", SettingsPreset.Balanced);
+        Assert.Equal("opus", balanced.AudioCodec);
+        Assert.Equal(32, balanced.MicBitrateKbps);
+        Assert.Equal(96, balanced.AudioBitrateKbps);
+        Assert.Equal(60, balanced.JitterTargetMs);
+    }
 }

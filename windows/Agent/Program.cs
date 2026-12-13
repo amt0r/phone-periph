@@ -67,7 +67,6 @@ internal static class Program
         services.AddSingleton<Func<ITransport>>(_ => () => new TcpTransport());
         services.AddSingleton<INetworkChangeMonitor, SystemNetworkChangeMonitor>();
         services.AddSingleton<PcMdnsAdvertiser>();
-        services.AddSingleton<PcBleAdvertiser>();
         services.AddSingleton<IEndpointResolver, UsbTetherResolver>();
         services.AddSingleton<IEndpointResolver, LastKnownResolver>();
         services.AddSingleton<IEndpointResolver, MdnsResolver>();

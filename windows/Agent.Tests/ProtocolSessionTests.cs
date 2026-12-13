@@ -215,4 +215,30 @@ public sealed class ProtocolSessionTests
         Assert.False(await authTask);
         Assert.Equal(SessionStatus.Closed, sA.State.Status);
     }
+
+    [Fact]
+    public async Task PeerAdmissionValidator_RejectsBeforeAuthOk_AndInitiatorReceivesBusyReason()
+    {
+        byte[] secret = AuthHelper.GenerateSecret();
+        var (tA, tB) = CreatePipePair();
+
+        await using var initiator = new ProtocolSession(
+            tA, SessionRole.Initiator, "phone-2", "Pixel 8", secret, NullLogger.Instance,
+            handshakeTimeout: TimeSpan.FromSeconds(2));
+        await using var responder = new ProtocolSession(
+            tB, SessionRole.Responder, "pc-1", "PC", secret, NullLogger.Instance,
+            handshakeTimeout: TimeSpan.FromSeconds(2),
+            peerAdmissionValidator: (peerId, _) =>
+                peerId == "phone-2" ? ProtocolConstants.FormatBusyAuthFailReason("OnePlus 11") : null);
+
+        var authA = initiator.StartAndAuthenticateAsync();
+        var authB = responder.StartAndAuthenticateAsync();
+
+        Assert.False(await authA);
+        Assert.False(await authB);
+        Assert.Equal("busy:OnePlus 11", responder.LocalAuthRejectReason);
+        Assert.Equal("busy:OnePlus 11", initiator.PeerAuthFailReason);
+        Assert.Equal(SessionStatus.Closed, initiator.State.Status);
+        Assert.Equal(SessionStatus.Closed, responder.State.Status);
+    }
 }

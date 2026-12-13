@@ -11,6 +11,7 @@ import com.phoneperiph.protocol.Frame
 import com.phoneperiph.protocol.SettingsDocument
 import com.phoneperiph.protocol.SettingsDocumentBuilder
 import com.phoneperiph.protocol.SettingsMergeDecision
+import com.phoneperiph.protocol.SettingsPreset
 import com.phoneperiph.protocol.SettingsSync
 import com.phoneperiph.service.LinkService
 import com.phoneperiph.session.Session
@@ -144,12 +145,78 @@ class FeatureOrchestrator internal constructor(
         updateSettings { mouseDeadzone = deadzone.coerceIn(0.0, 1.0) }
     }
 
+    suspend fun setAudioCodec(codec: String) {
+        updateSettings { audioCodec = SettingsDocument.normalizeAudioCodec(codec) }
+    }
+
+    suspend fun setAudioFrameDurationMs(frameDurationMs: Int) {
+        updateSettings { audioFrameDurationMs = SettingsDocument.normalizeFrameDurationMs(frameDurationMs) }
+    }
+
+    suspend fun setMicBitrateKbps(bitrateKbps: Int) {
+        updateSettings {
+            micBitrateKbps = bitrateKbps.coerceIn(
+                SettingsDocument.MIN_MIC_BITRATE_KBPS,
+                SettingsDocument.MAX_MIC_BITRATE_KBPS
+            )
+        }
+    }
+
+    suspend fun setAudioBitrateKbps(bitrateKbps: Int) {
+        updateSettings {
+            audioBitrateKbps = bitrateKbps.coerceIn(
+                SettingsDocument.MIN_AUDIO_BITRATE_KBPS,
+                SettingsDocument.MAX_AUDIO_BITRATE_KBPS
+            )
+        }
+    }
+
+    suspend fun setOpusComplexity(complexity: Int) {
+        updateSettings {
+            opusComplexity = complexity.coerceIn(
+                SettingsDocument.MIN_OPUS_COMPLEXITY,
+                SettingsDocument.MAX_OPUS_COMPLEXITY
+            )
+        }
+    }
+
+    suspend fun setOpusFec(enabled: Boolean) {
+        updateSettings { opusFec = enabled }
+    }
+
+    suspend fun setJitterTargetMs(targetMs: Int) {
+        updateSettings {
+            jitterTargetMs = targetMs.coerceIn(
+                SettingsDocument.MIN_JITTER_TARGET_MS,
+                SettingsDocument.MAX_JITTER_TARGET_MS
+            )
+        }
+    }
+
+    suspend fun setPreferUdpMedia(preferUdp: Boolean) {
+        updateSettings { transportPreferUdpMedia = preferUdp }
+    }
+
+    suspend fun setMousePollIntervalMs(pollIntervalMs: Int) {
+        updateSettings {
+            mousePollIntervalMs = pollIntervalMs.coerceIn(
+                SettingsDocument.MIN_MOUSE_POLL_INTERVAL_MS,
+                SettingsDocument.MAX_MOUSE_POLL_INTERVAL_MS
+            )
+        }
+    }
+
+    suspend fun applyPreset(preset: SettingsPreset) {
+        updateSettings { applyPreset(preset) }
+    }
+
     suspend fun onSessionAuthenticated(session: Session) {
         mutex.withLock {
             ensureInitializedLocked()
             detachSessionLoopsLocked()
 
             activeSession = session
+            session.preferUdpMedia = _settings.value.transportPreferUdpMedia
             _isConnected.value = true
             synchronized(stateReportGuard) {
                 lastReportedStates.clear()
@@ -188,6 +255,7 @@ class FeatureOrchestrator internal constructor(
             detachSessionLoopsLocked()
 
             activeSession = newSession
+            newSession.preferUdpMedia = _settings.value.transportPreferUdpMedia
             _isConnected.value = true
             synchronized(stateReportGuard) {
                 lastReportedStates.clear()
@@ -440,13 +508,35 @@ class FeatureOrchestrator internal constructor(
     }
 
     private suspend fun applyNonLifecycleSettings(doc: SettingsDocument) {
+        activeSession?.preferUdpMedia = doc.transportPreferUdpMedia
         val micFeature = featureRegistry.get(MicFeature.ID) as? MicFeature
         if (micFeature != null) {
             val source = MicAudioSource.fromWireName(doc.micSource)
-            micFeature.updateSettings(source, doc.micGain)
+            micFeature.updateSettings(
+                source = source,
+                gain = doc.micGain,
+                audioCodec = doc.audioCodec,
+                frameDurationMs = doc.audioFrameDurationMs,
+                micBitrateKbps = doc.micBitrateKbps,
+                opusComplexity = doc.opusComplexity,
+                opusFec = doc.opusFec,
+            )
         }
+        val pcAudioFeature = featureRegistry.get(PcAudioFeature.ID) as? PcAudioFeature
+        pcAudioFeature?.updateAudioSettings(
+            frameDurationMs = doc.audioFrameDurationMs,
+            jitterTargetMs = doc.jitterTargetMs,
+        )
+        val phoneAudioFeature = featureRegistry.get(PhoneAudioFeature.ID) as? PhoneAudioFeature
+        phoneAudioFeature?.updateAudioSettings(
+            audioCodec = doc.audioCodec,
+            frameDurationMs = doc.audioFrameDurationMs,
+            audioBitrateKbps = doc.audioBitrateKbps,
+            opusComplexity = doc.opusComplexity,
+            opusFec = doc.opusFec,
+        )
         val mouseFeature = featureRegistry.get(MouseFeature.ID) as? MouseFeature
-        mouseFeature?.updateSensitivityAndDeadzone(doc.mouseSensitivity, doc.mouseDeadzone)
+        mouseFeature?.updateSettings(doc.mouseSensitivity, doc.mouseDeadzone, doc.mousePollIntervalMs)
     }
 
     private suspend fun reportCurrentFeatureStates(session: Session) {

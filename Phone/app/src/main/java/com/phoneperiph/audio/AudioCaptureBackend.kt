@@ -13,7 +13,8 @@ interface AudioCaptureBackend {
     fun startCapture(
         sampleRate: Int,
         channels: Int,
-        audioSource: Int = MediaRecorder.AudioSource.MIC
+        audioSource: Int = MediaRecorder.AudioSource.MIC,
+        frameDurationMs: Int = com.phoneperiph.protocol.ProtocolConstants.AUDIO_FRAME_DURATION_MS
     ): Flow<ByteArray>
     suspend fun stopCapture()
 }

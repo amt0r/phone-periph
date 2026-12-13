@@ -27,8 +27,7 @@ import com.phoneperiph.feature.PhoneAudioFeature
 import com.phoneperiph.feature.UserActionReason
 import com.phoneperiph.protocol.PairingPayload
 import com.phoneperiph.protocol.SettingsDocument
-import com.phoneperiph.service.CompanionPresenceManager
-import com.phoneperiph.service.CompanionPresenceUiState
+import com.phoneperiph.protocol.SettingsPreset
 import com.phoneperiph.service.LinkService
 import com.phoneperiph.service.LinkServiceStatus
 import com.phoneperiph.service.LinkServiceStatusHolder
@@ -65,7 +64,6 @@ data class MainUiState(
     val localInterfaces: List<LocalNetworkInterface> = emptyList(),
     val logLines: List<String> = emptyList(),
     val autoStartOnBoot: Boolean = false,
-    val companionPresence: CompanionPresenceUiState = CompanionPresenceUiState(),
 )
 
 @HiltViewModel
@@ -76,7 +74,6 @@ class MainViewModel @Inject constructor(
     private val serviceStatusHolder: LinkServiceStatusHolder,
     private val featureOrchestrator: FeatureOrchestrator,
     private val phoneAudioFeature: PhoneAudioFeature,
-    private val companionPresenceManager: CompanionPresenceManager,
     private val mouseFeature: MouseFeature,
     private val keyboardFeature: KeyboardFeature
 ) : ViewModel() {
@@ -108,7 +105,6 @@ class MainViewModel @Inject constructor(
         localInterfaces,
         logBuffer.lines,
         autoStartOnBootInput,
-        companionPresenceManager.state,
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val status = values[4] as LinkServiceStatus
@@ -128,7 +124,6 @@ class MainViewModel @Inject constructor(
             localInterfaces = status.localInterfaces.ifEmpty { fallbackIfaces },
             logLines = values[10] as List<String>,
             autoStartOnBoot = values[11] as Boolean,
-            companionPresence = values[12] as CompanionPresenceUiState,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -138,7 +133,6 @@ class MainViewModel @Inject constructor(
             localInterfaces = localInterfaces.value,
             logLines = logBuffer.lines.value,
             autoStartOnBoot = autoStartOnBootInput.value,
-            companionPresence = companionPresenceManager.state.value,
         )
     )
 
@@ -222,7 +216,6 @@ class MainViewModel @Inject constructor(
         viewModelScope.launch {
             persistJob?.cancel()
             repository.clearPairing()
-            companionPresenceManager.disassociateAll()
             LinkService.savePairedFlag(appContext, false)
             hostInput.value = ""
             secretInput.value = ""
@@ -331,6 +324,66 @@ class MainViewModel @Inject constructor(
         }
     }
 
+    fun setAudioCodec(codec: String) {
+        viewModelScope.launch {
+            featureOrchestrator.setAudioCodec(codec)
+        }
+    }
+
+    fun setAudioFrameDurationMs(frameDurationMs: Int) {
+        viewModelScope.launch {
+            featureOrchestrator.setAudioFrameDurationMs(frameDurationMs)
+        }
+    }
+
+    fun setMicBitrateKbps(bitrateKbps: Int) {
+        viewModelScope.launch {
+            featureOrchestrator.setMicBitrateKbps(bitrateKbps)
+        }
+    }
+
+    fun setAudioBitrateKbps(bitrateKbps: Int) {
+        viewModelScope.launch {
+            featureOrchestrator.setAudioBitrateKbps(bitrateKbps)
+        }
+    }
+
+    fun setOpusComplexity(complexity: Int) {
+        viewModelScope.launch {
+            featureOrchestrator.setOpusComplexity(complexity)
+        }
+    }
+
+    fun setOpusFec(enabled: Boolean) {
+        viewModelScope.launch {
+            featureOrchestrator.setOpusFec(enabled)
+        }
+    }
+
+    fun setJitterTargetMs(targetMs: Int) {
+        viewModelScope.launch {
+            featureOrchestrator.setJitterTargetMs(targetMs)
+        }
+    }
+
+    fun setPreferUdpMedia(preferUdp: Boolean) {
+        viewModelScope.launch {
+            featureOrchestrator.setPreferUdpMedia(preferUdp)
+        }
+    }
+
+    fun setMousePollIntervalMs(pollIntervalMs: Int) {
+        viewModelScope.launch {
+            featureOrchestrator.setMousePollIntervalMs(pollIntervalMs)
+        }
+    }
+
+    fun applySettingsPreset(preset: SettingsPreset) {
+        viewModelScope.launch {
+            featureOrchestrator.applyPreset(preset)
+        }
+    }
+
     fun onMouseScreenStart() {
         logBuffer.i(TAG, "AirMouseScreen entered (onStart)")
         viewModelScope.launch {
@@ -435,33 +488,10 @@ class MainViewModel @Inject constructor(
         logBuffer.e(TAG, "Failed opening battery settings", t)
     }
 
-    fun getCompanionPresenceManager(): CompanionPresenceManager = companionPresenceManager
-
-    fun onCompanionAssociated(associationInfo: android.companion.AssociationInfo? = null) {
-        companionPresenceManager.onAssociationCreated(associationInfo)
-        val st = companionPresenceManager.state.value
-        pairingMessage.value = if (st.associated) {
-            "BLE auto-connect linked (${st.deviceLabel ?: "PC"})"
-        } else {
-            "BLE association saved"
-        }
-    }
-
-    fun onCompanionAssociationError(detail: String) {
-        val msg = "BLE auto-connect link failed: $detail"
-        pairingMessage.value = msg
-        logBuffer.w(TAG, msg)
-    }
-
     fun hasActiveMediaProjection(): Boolean = phoneAudioFeature.hasActiveProjection()
 
     fun setMainActivityResumed(resumed: Boolean) {
         serviceStatusHolder.setMainActivityResumed(resumed)
-    }
-
-    fun unlinkCompanionBle() {
-        companionPresenceManager.disassociateAll()
-        pairingMessage.value = "BLE auto-connect unlinked"
     }
 
     private fun schedulePersist() {

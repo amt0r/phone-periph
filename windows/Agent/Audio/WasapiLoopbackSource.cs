@@ -30,6 +30,7 @@ public sealed class WasapiLoopbackSource : ILoopbackSource, IDisposable
     private string? _currentDeviceName;
     private int _targetSampleRate = 48000;
     private int _targetChannels = 2;
+    private int _targetFrameDurationMs = ProtocolConstants.AudioFrameDurationMs;
     private int _targetFrameBytes = 3840;
     private byte[] _frameAccum = new byte[3840];
     private int _frameAccumCount;
@@ -49,16 +50,21 @@ public sealed class WasapiLoopbackSource : ILoopbackSource, IDisposable
 
     public event Action<ReadOnlyMemory<byte>>? FrameAvailable;
 
-    public async Task StartAsync(int sampleRate, int channels, CancellationToken ct = default)
+    public Task StartAsync(int sampleRate, int channels, CancellationToken ct = default) =>
+        StartAsync(sampleRate, channels, ProtocolConstants.AudioFrameDurationMs, ct);
+
+    public async Task StartAsync(int sampleRate, int channels, int frameDurationMs, CancellationToken ct = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        int normalizedFrameMs = SettingsDocument.NormalizeFrameDurationMs(frameDurationMs);
 
         await _lifecycleGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             _targetSampleRate = sampleRate;
             _targetChannels = channels;
-            _targetFrameBytes = (sampleRate * ProtocolConstants.AudioFrameDurationMs / 1000) * channels * 2;
+            _targetFrameDurationMs = normalizedFrameMs;
+            _targetFrameBytes = (sampleRate * normalizedFrameMs / 1000) * channels * 2;
             _frameAccum = new byte[_targetFrameBytes];
             _frameAccumCount = 0;
 
@@ -203,7 +209,7 @@ public sealed class WasapiLoopbackSource : ILoopbackSource, IDisposable
         capture.StartRecording();
 
         _logger.LogInformation(
-            "WASAPI loopback started ({Reason}): device='{DeviceName}' id='{DeviceId}' mixFormat={MixRate}Hz/{MixCh}ch/{MixEnc} -> target={TargetRate}Hz/{TargetCh}ch/PCM16",
+            "WASAPI loopback started ({Reason}): device='{DeviceName}' id='{DeviceId}' mixFormat={MixRate}Hz/{MixCh}ch/{MixEnc} -> target={TargetRate}Hz/{TargetCh}ch/PCM16 frameMs={FrameMs}",
             reason,
             device.FriendlyName,
             device.ID,
@@ -211,7 +217,8 @@ public sealed class WasapiLoopbackSource : ILoopbackSource, IDisposable
             mixFormat.Channels,
             mixFormat.Encoding,
             _targetSampleRate,
-            _targetChannels);
+            _targetChannels,
+            _targetFrameDurationMs);
     }
 
     private void StopCaptureInternal()

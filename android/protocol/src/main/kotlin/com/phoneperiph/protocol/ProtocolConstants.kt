@@ -59,9 +59,6 @@ object ProtocolConstants {
     const val DEFAULT_UDP_MEDIA_PORT: Int = 47802
     const val DEFAULT_USB_WAKE_PORT: Int = 47803
     const val MAX_UDP_FRAME_BYTES: Int = 1200
-    const val BLE_PRESENCE_SERVICE_UUID: String = "7b8f4c10-9a2e-4f3b-8c1d-5e6a7b8c9d01"
-    const val BLE_MANUFACTURER_ID: Int = 0x1337
-    const val BLE_PRESENCE_PAYLOAD: String = "PhonePeriph"
 
     val DEFAULT_V2_CAPS: List<String> = listOf(
         "mic",

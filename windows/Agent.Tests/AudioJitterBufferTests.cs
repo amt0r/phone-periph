@@ -154,6 +154,31 @@ public sealed class AudioJitterBufferTests : IDisposable
         Assert.Equal((byte)'F', bytes[3]);
     }
 
+    [Fact]
+    public void Reconfigure_TrimsExcessFramesWhenMaxLoweredAndUpdatesTarget()
+    {
+        var jb = new AudioJitterBuffer(frameBytes: 16, frameDurationMs: 20, targetMs: 60, maxMs: 200);
+        for (byte i = 1; i <= 8; i++)
+        {
+            jb.Enqueue(MakeTaggedFrame(16, tag: i));
+        }
+        Assert.Equal(8, jb.GetStats().DepthFrames);
+
+        jb.Reconfigure(targetMs: 20, maxMs: 80);
+        Assert.Equal(1, jb.TargetFrames);
+        Assert.Equal(4, jb.MaxFrames);
+        Assert.Equal(4, jb.GetStats().DepthFrames);
+        Assert.Equal(4, jb.GetStats().Overruns);
+
+        var outBuf = new byte[16];
+        Assert.True(jb.Dequeue(outBuf));
+        Assert.Equal(5, outBuf[0]); // frames 1..4 were trimmed
+
+        jb.Reconfigure(targetMs: 120, maxMs: 260);
+        Assert.Equal(6, jb.TargetFrames);
+        Assert.Equal(13, jb.MaxFrames);
+    }
+
     private static byte[] MakeTaggedFrame(int size, byte tag)
     {
         var buf = new byte[size];

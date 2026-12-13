@@ -99,4 +99,28 @@ class PcAudioJitterBufferTest {
         // Repeating a frame avoided consuming from queue on tick 100, so depth grew from 1 to 2.
         assertEquals(2, stats.depthFrames)
     }
+
+    @Test
+    fun reconfigure_trimsExcessFramesWhenMaxLoweredAndUpdatesTarget() {
+        val jb = PcAudioJitterBuffer(frameBytes = 16, frameDurationMs = 20, targetMs = 60, maxMs = 250)
+        for (i in 1..10) {
+            jb.enqueue(ByteArray(16) { i.toByte() })
+        }
+        assertEquals(10, jb.getStats().depthFrames)
+
+        jb.reconfigure(targetMs = 20, maxMs = 100)
+        assertEquals(1, jb.targetFrames)
+        assertEquals(5, jb.maxFrames)
+        val stats = jb.getStats()
+        assertEquals(5, stats.depthFrames)
+        assertEquals(5L, stats.overruns)
+
+        val out = ByteArray(16)
+        assertTrue(jb.dequeue(out))
+        assertEquals(6.toByte(), out[0]) // frames 1..5 were trimmed
+
+        jb.reconfigure(targetMs = 120, maxMs = 280)
+        assertEquals(6, jb.targetFrames)
+        assertEquals(14, jb.maxFrames)
+    }
 }
