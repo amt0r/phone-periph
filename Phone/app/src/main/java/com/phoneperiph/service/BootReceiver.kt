@@ -17,10 +17,19 @@ import javax.inject.Inject
 class BootReceiver : BroadcastReceiver() {
 
     @Inject lateinit var logBuffer: LogBuffer
+    @Inject lateinit var companionPresenceManager: CompanionPresenceManager
 
     override fun onReceive(context: Context, intent: Intent?) {
         val action = intent?.action ?: return
         if (action != Intent.ACTION_BOOT_COMPLETED) return
+
+        companionPresenceManager.refreshAndEnsureObserving()
+
+        if (!LinkService.isAutoStartOnBootEnabled(context)) {
+            logBuffer.i(TAG, "BOOT_COMPLETED ignored (start-on-boot option is disabled)")
+            PhonePeriphTileService.requestUpdate(context)
+            return
+        }
 
         logBuffer.i(
             TAG,
@@ -35,6 +44,8 @@ class BootReceiver : BroadcastReceiver() {
             logBuffer.i(TAG, "BOOT_COMPLETED -> startForegroundService(LinkService) call succeeded")
         } catch (t: Throwable) {
             logBuffer.e(TAG, "BOOT_COMPLETED -> startForegroundService(LinkService) blocked/failed", t)
+        } finally {
+            PhonePeriphTileService.requestUpdate(context)
         }
     }
 

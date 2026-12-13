@@ -18,6 +18,35 @@ public static class ProtocolConstants
     public const string UdpKdfDomain = "phoneperiph-udp-v2";
     public const string UsbWakeMagic = "PPW2";
 
+    public const string AuthFailReasonBusy = "busy";
+    public const string ByeReasonSwitchedToOtherDevice = "switched_to_other_device";
+    public const string ByeReasonPcShutdown = "pc_shutdown";
+    public const string ByeReasonAgentStopped = "agent_stopped";
+
+    public static bool IsPcShutdownByeReason(string? reason) =>
+        string.Equals(reason, ByeReasonPcShutdown, StringComparison.Ordinal) ||
+        string.Equals(reason, ByeReasonAgentStopped, StringComparison.Ordinal);
+
+    public static string FormatBusyAuthFailReason(string? activePeerName) =>
+        string.IsNullOrWhiteSpace(activePeerName)
+            ? AuthFailReasonBusy
+            : $"{AuthFailReasonBusy}:{activePeerName.Trim()}";
+
+    public static bool IsBusyAuthFailReason(string? reason) =>
+        !string.IsNullOrEmpty(reason) &&
+        (string.Equals(reason, AuthFailReasonBusy, StringComparison.Ordinal) ||
+         reason.StartsWith(AuthFailReasonBusy + ":", StringComparison.Ordinal));
+
+    public static string? ExtractBusyPeerName(string? reason)
+    {
+        if (string.IsNullOrEmpty(reason) || !reason.StartsWith(AuthFailReasonBusy + ":", StringComparison.Ordinal))
+        {
+            return null;
+        }
+        string peerName = reason[(AuthFailReasonBusy.Length + 1)..].Trim();
+        return peerName.Length > 0 ? peerName : null;
+    }
+
     /// <summary>Header flag bit 0: audio gap/silence marker (payload may be empty).</summary>
     public const ushort FlagGapOrSilence = 0x0001;
 
@@ -31,6 +60,9 @@ public static class ProtocolConstants
     public const int DefaultUdpMediaPort = 47802;
     public const int DefaultUsbWakePort = 47803;
     public const int MaxUdpFrameBytes = 1200;
+    public static readonly Guid BlePresenceServiceUuid = new("7b8f4c10-9a2e-4f3b-8c1d-5e6a7b8c9d01");
+    public const ushort BleManufacturerId = 0x1337;
+    public const string BlePresencePayload = "PhonePeriph";
 
     public static readonly IReadOnlyList<string> DefaultV2Caps =
     [

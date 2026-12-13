@@ -142,6 +142,14 @@ public sealed class FeatureOrchestrator : IAsyncDisposable
     public Task SetFeatureEnabledAsync(string featureId, bool enabled, CancellationToken ct = default) =>
         UpdateSettingsAsync(b => b.SetFeatureEnabled(featureId, enabled), ct);
 
+    public Task SetAllAudioEnabledAsync(bool enabled, CancellationToken ct = default) =>
+        UpdateSettingsAsync(b =>
+        {
+            b.MicEnabled = enabled;
+            b.PcAudioEnabled = enabled;
+            b.PhoneAudioEnabled = enabled;
+        }, ct);
+
     public Task SetMicSourceAsync(string source, CancellationToken ct = default) =>
         UpdateSettingsAsync(b => b.MicSource = source, ct);
 

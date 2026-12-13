@@ -34,6 +34,12 @@ public sealed record ConnectionStatus(
     string? TlsProtocol = null,
     bool UdpActive = false);
 
+public sealed record WaitingPeerInfo(
+    string DeviceId,
+    string DeviceName,
+    string RemoteIp,
+    DateTimeOffset LastSeenUtc);
+
 /// <summary>
 /// Manages phone connections:
 /// - Stage 10 Reverse TLS mode (default): listens for inbound pinned TLS connections from the paired phone on `:47801`,
@@ -59,6 +65,7 @@ public sealed class ConnectionManager
     private readonly INetworkChangeMonitor _networkChangeMonitor;
     private readonly TlsCertificateManager? _certManager;
     private readonly PcMdnsAdvertiser? _pcMdnsAdvertiser;
+    private readonly PcBleAdvertiser? _pcBleAdvertiser;
     private readonly ILoggerFactory _loggerFactory;
     private readonly ILogger<ConnectionManager> _logger;
     private readonly TimeSpan _higherPriorityProbeInterval;
@@ -87,6 +94,16 @@ public sealed class ConnectionManager
     private Endpoint? _activeReverseEndpoint;
     private CancellationTokenSource? _activeMonitorCts;
 
+    private static readonly TimeSpan WaitingPeerTtl = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan SwitchReservationDuration = TimeSpan.FromSeconds(20);
+    private string? _pendingPeerDeviceId;
+    private string? _pendingPeerName;
+    private string? _pendingReservationSessionId;
+    private string? _switchTargetDeviceId;
+    private string? _switchTargetDeviceName;
+    private long _switchTargetExpiresTickMs;
+    private readonly Dictionary<string, WaitingPeerInfo> _waitingPeers = new(StringComparer.Ordinal);
+
     public int? ActiveListenPort => (_reverseListener?.LocalEndpoint as IPEndPoint)?.Port;
 
     [ActivatorUtilitiesConstructor]
@@ -99,6 +116,7 @@ public sealed class ConnectionManager
         INetworkChangeMonitor networkChangeMonitor,
         TlsCertificateManager certManager,
         PcMdnsAdvertiser pcMdnsAdvertiser,
+        PcBleAdvertiser pcBleAdvertiser,
         ILoggerFactory loggerFactory)
         : this(
             configStore,
@@ -113,6 +131,7 @@ public sealed class ConnectionManager
             orchestrator: orchestrator,
             certManager: certManager,
             pcMdnsAdvertiser: pcMdnsAdvertiser,
+            pcBleAdvertiser: pcBleAdvertiser,
             enableReverseListener: true)
     {
     }
@@ -130,6 +149,7 @@ public sealed class ConnectionManager
         FeatureOrchestrator? orchestrator = null,
         TlsCertificateManager? certManager = null,
         PcMdnsAdvertiser? pcMdnsAdvertiser = null,
+        PcBleAdvertiser? pcBleAdvertiser = null,
         bool enableReverseListener = false,
         int? listenPortOverride = null,
         bool enableUdpMedia = true,
@@ -144,6 +164,7 @@ public sealed class ConnectionManager
         _networkChangeMonitor = networkChangeMonitor;
         _certManager = certManager;
         _pcMdnsAdvertiser = pcMdnsAdvertiser;
+        _pcBleAdvertiser = pcBleAdvertiser;
         _loggerFactory = loggerFactory;
         _logger = loggerFactory.CreateLogger<ConnectionManager>();
         _higherPriorityProbeInterval = higherPriorityProbeInterval ?? TimeSpan.FromSeconds(3);
@@ -167,6 +188,48 @@ public sealed class ConnectionManager
     }
 
     public event Action<ConnectionStatus>? StatusChanged;
+    public event Action? WaitingPeersChanged;
+
+    public IReadOnlyList<WaitingPeerInfo> WaitingPeers
+    {
+        get
+        {
+            var now = DateTimeOffset.UtcNow;
+            lock (_gate)
+            {
+                PruneExpiredWaitingPeersLocked(now);
+                string? activeDeviceId = _activeReverseSession?.State.PeerDeviceId;
+                return _waitingPeers.Values
+                    .Where(p => string.IsNullOrEmpty(activeDeviceId) || !string.Equals(p.DeviceId, activeDeviceId, StringComparison.Ordinal))
+                    .OrderByDescending(p => p.LastSeenUtc)
+                    .ToList();
+            }
+        }
+    }
+
+    public async Task<bool> SwitchToPeerAsync(string targetDeviceId, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(targetDeviceId)) return false;
+
+        WaitingPeerInfo? info;
+        lock (_gate)
+        {
+            PruneExpiredWaitingPeersLocked(DateTimeOffset.UtcNow);
+            if (!_waitingPeers.TryGetValue(targetDeviceId, out info))
+            {
+                return false;
+            }
+            _switchTargetDeviceId = targetDeviceId;
+            _switchTargetDeviceName = info.DeviceName;
+            _switchTargetExpiresTickMs = Environment.TickCount64 + (long)SwitchReservationDuration.TotalMilliseconds;
+        }
+
+        _logger.LogInformation("Switching active phone to {TargetName} ({TargetId})", info.DeviceName, targetDeviceId);
+        await CloseActiveReverseSessionAsync(ProtocolConstants.ByeReasonSwitchedToOtherDevice).ConfigureAwait(false);
+        SetStatus(ConnectionState.Idle, detail: $"Switching to {info.DeviceName}...");
+        WaitingPeersChanged?.Invoke();
+        return true;
+    }
 
     public void Start()
     {
@@ -194,6 +257,9 @@ public sealed class ConnectionManager
 
         try { _reverseListener?.Stop(); } catch { /* ignore */ }
         _pcMdnsAdvertiser?.Stop();
+        _pcBleAdvertiser?.Stop();
+        await CloseActiveReverseSessionAsync(ProtocolConstants.ByeReasonPcShutdown).ConfigureAwait(false);
+
         if (_wakeSender is not null)
         {
             try { await _wakeSender.DisposeAsync().ConfigureAwait(false); } catch { /* ignore */ }
@@ -210,7 +276,7 @@ public sealed class ConnectionManager
             cts.Dispose();
         }
 
-        await CloseActiveReverseSessionAsync("agent_stopped").ConfigureAwait(false);
+        await CloseActiveReverseSessionAsync(ProtocolConstants.ByeReasonPcShutdown).ConfigureAwait(false);
         SetStatus(ConnectionState.Idle, detail: "Stopped");
     }
 
@@ -274,6 +340,11 @@ public sealed class ConnectionManager
             await _pcMdnsAdvertiser.StartAsync(ct).ConfigureAwait(false);
         }
 
+        if (_pcBleAdvertiser is not null)
+        {
+            await _pcBleAdvertiser.StartAsync(initialConfig.DeviceName, ct).ConfigureAwait(false);
+        }
+
         if (_enableWakeBeacon)
         {
             _wakeSender = new UsbWakeBeaconSender(
@@ -325,6 +396,7 @@ public sealed class ConnectionManager
         }
         finally
         {
+            _pcBleAdvertiser?.Stop();
             try { listener.Stop(); } catch { /* ignore */ }
             _reverseListener = null;
             if (!activeAcceptTasks.IsEmpty)
@@ -342,6 +414,7 @@ public sealed class ConnectionManager
     {
         var transport = new TlsTcpTransport();
         ProtocolSession? candidateSession = null;
+        string candidateSessionId = Guid.NewGuid().ToString("D");
 
         try
         {
@@ -357,14 +430,27 @@ public sealed class ConnectionManager
                 localDeviceName: config.DeviceName,
                 secretBytes: secretBytes,
                 logger: _loggerFactory.CreateLogger<ProtocolSession>(),
+                sessionId: candidateSessionId,
                 readIdleTimeout: _readIdleTimeout,
                 enableUdpMedia: _enableUdpMedia && config.PreferUdpMedia,
-                preferredUdpPort: _preferredUdpPort);
+                preferredUdpPort: _preferredUdpPort,
+                peerAdmissionValidator: (peerId, peerName) =>
+                    ValidateAndReserveReversePeer(candidateSessionId, peerId, peerName, remoteIp));
 
             bool authed = await candidateSession.StartAndAuthenticateAsync(serviceCt).ConfigureAwait(false);
             if (!authed)
             {
-                RecordAuthFailure(remoteIp);
+                if (candidateSession.LocalAuthRejectReason is not null)
+                {
+                    _logger.LogInformation(
+                        "Rejected inbound phone {RemoteIp} during handshake ({Reason})",
+                        remoteIp,
+                        candidateSession.LocalAuthRejectReason);
+                }
+                else
+                {
+                    RecordAuthFailure(remoteIp);
+                }
                 await candidateSession.DisposeAsync().ConfigureAwait(false);
                 return;
             }
@@ -394,11 +480,140 @@ public sealed class ConnectionManager
         }
         catch (Exception ex)
         {
-            RecordAuthFailure(remoteIp);
-            _logger.LogWarning("Inbound TLS handshake failed from {RemoteIp}: {Message}", remoteIp, ex.Message);
+            if (candidateSession?.LocalAuthRejectReason is null)
+            {
+                RecordAuthFailure(remoteIp);
+                _logger.LogWarning("Inbound TLS handshake failed from {RemoteIp}: {Message}", remoteIp, ex.Message);
+            }
             if (candidateSession is not null) await candidateSession.DisposeAsync().ConfigureAwait(false);
             else transport.Dispose();
         }
+        finally
+        {
+            ReleasePendingReservation(candidateSessionId);
+        }
+    }
+
+    private string? ValidateAndReserveReversePeer(
+        string reservationSessionId,
+        string peerDeviceId,
+        string peerDeviceName,
+        string remoteIp)
+    {
+        bool waitingChanged = false;
+        var now = DateTimeOffset.UtcNow;
+        long nowTick = Environment.TickCount64;
+        string displayName = string.IsNullOrWhiteSpace(peerDeviceName) ? peerDeviceId : peerDeviceName;
+
+        try
+        {
+            lock (_gate)
+            {
+                waitingChanged |= PruneExpiredWaitingPeersLocked(now);
+
+                if (_switchTargetDeviceId is not null && nowTick >= _switchTargetExpiresTickMs)
+                {
+                    _switchTargetDeviceId = null;
+                    _switchTargetDeviceName = null;
+                    _switchTargetExpiresTickMs = 0;
+                }
+
+                bool hasLiveActive = _activeReverseSession is not null &&
+                    _activeReverseSession.State.Status == SessionStatus.Authenticated &&
+                    !_activeReverseSession.Completion.IsCompleted;
+
+                if (_switchTargetDeviceId is not null &&
+                    !string.Equals(_switchTargetDeviceId, peerDeviceId, StringComparison.Ordinal))
+                {
+                    RecordWaitingPeerLocked(peerDeviceId, displayName, remoteIp, now, ref waitingChanged);
+                    return ProtocolConstants.FormatBusyAuthFailReason(_switchTargetDeviceName);
+                }
+
+                if (_switchTargetDeviceId is null)
+                {
+                    string? activeDeviceId = _activeReverseSession?.State.PeerDeviceId;
+                    if (hasLiveActive &&
+                        !string.IsNullOrEmpty(activeDeviceId) &&
+                        !string.Equals(activeDeviceId, peerDeviceId, StringComparison.Ordinal))
+                    {
+                        RecordWaitingPeerLocked(peerDeviceId, displayName, remoteIp, now, ref waitingChanged);
+                        return ProtocolConstants.FormatBusyAuthFailReason(_activeReverseSession?.State.PeerName);
+                    }
+
+                    if (_pendingPeerDeviceId is not null &&
+                        !string.Equals(_pendingPeerDeviceId, peerDeviceId, StringComparison.Ordinal))
+                    {
+                        RecordWaitingPeerLocked(peerDeviceId, displayName, remoteIp, now, ref waitingChanged);
+                        return ProtocolConstants.FormatBusyAuthFailReason(_pendingPeerName);
+                    }
+                }
+
+                _pendingPeerDeviceId = peerDeviceId;
+                _pendingPeerName = displayName;
+                _pendingReservationSessionId = reservationSessionId;
+                if (_waitingPeers.Remove(peerDeviceId))
+                {
+                    waitingChanged = true;
+                }
+                return null;
+            }
+        }
+        finally
+        {
+            if (waitingChanged)
+            {
+                WaitingPeersChanged?.Invoke();
+            }
+        }
+    }
+
+    private void ReleasePendingReservation(string reservationSessionId)
+    {
+        lock (_gate)
+        {
+            if (string.Equals(_pendingReservationSessionId, reservationSessionId, StringComparison.Ordinal))
+            {
+                _pendingPeerDeviceId = null;
+                _pendingPeerName = null;
+                _pendingReservationSessionId = null;
+            }
+        }
+    }
+
+    private void RecordWaitingPeerLocked(
+        string deviceId,
+        string deviceName,
+        string remoteIp,
+        DateTimeOffset now,
+        ref bool waitingChanged)
+    {
+        if (!_waitingPeers.TryGetValue(deviceId, out var existing) ||
+            !string.Equals(existing.DeviceName, deviceName, StringComparison.Ordinal) ||
+            !string.Equals(existing.RemoteIp, remoteIp, StringComparison.Ordinal))
+        {
+            waitingChanged = true;
+        }
+        _waitingPeers[deviceId] = new WaitingPeerInfo(deviceId, deviceName, remoteIp, now);
+    }
+
+    private bool PruneExpiredWaitingPeersLocked(DateTimeOffset now)
+    {
+        if (_waitingPeers.Count == 0) return false;
+        List<string>? expired = null;
+        foreach (var kvp in _waitingPeers)
+        {
+            if (now - kvp.Value.LastSeenUtc > WaitingPeerTtl)
+            {
+                expired ??= new List<string>();
+                expired.Add(kvp.Key);
+            }
+        }
+        if (expired is null) return false;
+        foreach (string key in expired)
+        {
+            _waitingPeers.Remove(key);
+        }
+        return true;
     }
 
     private async Task ActivateReverseSessionAsync(
@@ -408,6 +623,8 @@ public sealed class ConnectionManager
         CancellationToken ct)
     {
         await _sessionTransitionGate.WaitAsync(ct).ConfigureAwait(false);
+        string? rejectedByName = null;
+        bool waitingChanged = false;
         try
         {
             ProtocolSession? oldSession;
@@ -416,12 +633,67 @@ public sealed class ConnectionManager
 
             lock (_gate)
             {
-                oldSession = _activeReverseSession;
-                oldEndpoint = _activeReverseEndpoint;
-                oldMonitorCts = _activeMonitorCts;
-                _activeReverseSession = newSession;
-                _activeReverseEndpoint = newEndpoint;
-                _activeMonitorCts = new CancellationTokenSource();
+                string? newDeviceId = newSession.State.PeerDeviceId;
+                bool hasLiveActive = _activeReverseSession is not null &&
+                    _activeReverseSession.State.Status == SessionStatus.Authenticated &&
+                    !_activeReverseSession.Completion.IsCompleted;
+                string? activeDeviceId = _activeReverseSession?.State.PeerDeviceId;
+
+                if (hasLiveActive &&
+                    !string.IsNullOrEmpty(activeDeviceId) &&
+                    !string.Equals(activeDeviceId, newDeviceId, StringComparison.Ordinal))
+                {
+                    rejectedByName = _activeReverseSession?.State.PeerName ?? "another device";
+                    if (!string.IsNullOrEmpty(newDeviceId))
+                    {
+                        string displayName = string.IsNullOrWhiteSpace(newSession.State.PeerName)
+                            ? newDeviceId
+                            : newSession.State.PeerName!;
+                        RecordWaitingPeerLocked(newDeviceId, displayName, newEndpoint.Host, DateTimeOffset.UtcNow, ref waitingChanged);
+                    }
+                    oldSession = null;
+                    oldEndpoint = null;
+                    oldMonitorCts = null;
+                }
+                else
+                {
+                    oldSession = _activeReverseSession;
+                    oldEndpoint = _activeReverseEndpoint;
+                    oldMonitorCts = _activeMonitorCts;
+                    _activeReverseSession = newSession;
+                    _activeReverseEndpoint = newEndpoint;
+                    _activeMonitorCts = new CancellationTokenSource();
+
+                    if (_switchTargetDeviceId is not null &&
+                        string.Equals(_switchTargetDeviceId, newDeviceId, StringComparison.Ordinal))
+                    {
+                        _switchTargetDeviceId = null;
+                        _switchTargetDeviceName = null;
+                        _switchTargetExpiresTickMs = 0;
+                    }
+                    if (!string.IsNullOrEmpty(newDeviceId) && _waitingPeers.Remove(newDeviceId))
+                    {
+                        waitingChanged = true;
+                    }
+                }
+            }
+
+            if (rejectedByName is not null)
+            {
+                _logger.LogInformation(
+                    "Rejecting concurrent reverse session {SessionId} ({PeerName}); active phone is {ActivePeer}",
+                    newSession.SessionId,
+                    newSession.State.PeerName ?? newEndpoint.Host,
+                    rejectedByName);
+                try
+                {
+                    await newSession.SendByeAndCloseAsync(
+                        ProtocolConstants.FormatBusyAuthFailReason(rejectedByName),
+                        CancellationToken.None).ConfigureAwait(false);
+                    await newSession.DisposeAsync().ConfigureAwait(false);
+                }
+                catch { /* ignore */ }
+                return;
             }
 
             oldMonitorCts?.Cancel();
@@ -493,6 +765,10 @@ public sealed class ConnectionManager
         finally
         {
             _sessionTransitionGate.Release();
+            if (waitingChanged)
+            {
+                WaitingPeersChanged?.Invoke();
+            }
         }
     }
 
@@ -508,6 +784,7 @@ public sealed class ConnectionManager
         }
         catch { /* ignore */ }
 
+        bool notifyWaiting = false;
         await _sessionTransitionGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
         try
         {
@@ -521,6 +798,7 @@ public sealed class ConnectionManager
                     _activeReverseEndpoint = null;
                     _activeMonitorCts?.Dispose();
                     _activeMonitorCts = null;
+                    notifyWaiting = _waitingPeers.Count > 0;
                 }
             }
 
@@ -542,6 +820,10 @@ public sealed class ConnectionManager
         finally
         {
             _sessionTransitionGate.Release();
+            if (notifyWaiting)
+            {
+                WaitingPeersChanged?.Invoke();
+            }
         }
     }
 

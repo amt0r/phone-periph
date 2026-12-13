@@ -4,6 +4,7 @@ using PhonePeriph.Agent.Config;
 using PhonePeriph.Agent.Features;
 using PhonePeriph.Agent.Logging;
 using PhonePeriph.Agent.Session;
+using PhonePeriph.Agent.Transport;
 using PhonePeriph.Protocol;
 
 namespace PhonePeriph.Agent.UI;
@@ -15,10 +16,12 @@ public sealed class LogForm : Form
     private readonly ConnectionManager _connectionManager;
     private readonly FeatureOrchestrator _orchestrator;
     private readonly QrPairingForm _qrPairingForm;
+    private readonly PcBleAdvertiser _bleAdvertiser;
     private readonly ILogger<LogForm> _logger;
 
     private readonly Label _statusLabel;
     private readonly Label _featuresLabel;
+    private readonly Button _allAudioButton;
     private readonly CheckBox _micCheckBox;
     private readonly CheckBox _pcAudioCheckBox;
     private readonly CheckBox _phoneAudioCheckBox;
@@ -27,6 +30,7 @@ public sealed class LogForm : Form
     private readonly NumericUpDown _mouseSensitivityNumeric;
     private readonly NumericUpDown _mouseDeadzoneNumeric;
     private readonly TextBox _logBox;
+    private readonly Button _switchPhoneButton;
     private Panel? _secretPanel;
     private Button? _copySecretButton;
     private bool _allowClose;
@@ -38,6 +42,7 @@ public sealed class LogForm : Form
         ConnectionManager connectionManager,
         FeatureOrchestrator orchestrator,
         QrPairingForm qrPairingForm,
+        PcBleAdvertiser bleAdvertiser,
         ILogger<LogForm> logger)
     {
         _logBuffer = logBuffer;
@@ -45,6 +50,7 @@ public sealed class LogForm : Form
         _connectionManager = connectionManager;
         _orchestrator = orchestrator;
         _qrPairingForm = qrPairingForm;
+        _bleAdvertiser = bleAdvertiser;
         _logger = logger;
 
         Text = "PhonePeriph Agent — Log & Settings";
@@ -90,6 +96,19 @@ public sealed class LogForm : Form
             FlowDirection = FlowDirection.LeftToRight,
             WrapContents = false,
             Margin = new Padding(0, 4, 0, 2)
+        };
+
+        _allAudioButton = new Button
+        {
+            Text = "Enable All Audio",
+            AutoSize = true,
+            Margin = new Padding(0, 1, 10, 0)
+        };
+        _allAudioButton.Click += (_, _) =>
+        {
+            var s = _orchestrator.CurrentSettings;
+            bool enableAll = !(s.MicEnabled && s.PcAudioEnabled && s.PhoneAudioEnabled);
+            _ = RunSettingsUpdateAsync(() => _orchestrator.SetAllAudioEnabledAsync(enableAll));
         };
 
         _micCheckBox = new CheckBox { Text = "Mic", AutoSize = true, Margin = new Padding(0, 4, 10, 0) };
@@ -145,6 +164,7 @@ public sealed class LogForm : Form
             _ = RunSettingsUpdateAsync(() => _orchestrator.SetMicGainAsync(gain));
         };
 
+        audioBar.Controls.Add(_allAudioButton);
         audioBar.Controls.Add(_micCheckBox);
         audioBar.Controls.Add(_pcAudioCheckBox);
         audioBar.Controls.Add(_phoneAudioCheckBox);
@@ -207,11 +227,37 @@ public sealed class LogForm : Form
             _qrPairingForm.Activate();
         };
 
+        _switchPhoneButton = new Button
+        {
+            Text = "Switch phone",
+            AutoSize = true,
+            Visible = false,
+            Margin = new Padding(8, 2, 0, 0)
+        };
+        _switchPhoneButton.Click += (_, _) =>
+        {
+            if (_switchPhoneButton.Tag is string targetDeviceId && !string.IsNullOrEmpty(targetDeviceId))
+            {
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await _connectionManager.SwitchToPeerAsync(targetDeviceId).ConfigureAwait(false);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogError(ex, "Failed switching to waiting phone from LogForm");
+                    }
+                });
+            }
+        };
+
         mouseBar.Controls.Add(sensLabel);
         mouseBar.Controls.Add(_mouseSensitivityNumeric);
         mouseBar.Controls.Add(deadzoneLabel);
         mouseBar.Controls.Add(_mouseDeadzoneNumeric);
         mouseBar.Controls.Add(pairQrButton);
+        mouseBar.Controls.Add(_switchPhoneButton);
         stack.Controls.Add(mouseBar);
 
         if (!string.IsNullOrEmpty(_configStore.FirstRunSecret))
@@ -239,8 +285,10 @@ public sealed class LogForm : Form
 
         _logBuffer.LineAdded += OnLogLineAdded;
         _connectionManager.StatusChanged += OnConnectionStatusChanged;
+        _connectionManager.WaitingPeersChanged += OnWaitingPeersChanged;
         _orchestrator.SettingsChanged += OnSettingsChanged;
         _orchestrator.StatesChanged += OnOrchestratorStatesChanged;
+        _bleAdvertiser.StatusChanged += OnBleStatusChanged;
 
         Load += async (_, _) =>
         {
@@ -266,8 +314,10 @@ public sealed class LogForm : Form
 
         _logBuffer.LineAdded -= OnLogLineAdded;
         _connectionManager.StatusChanged -= OnConnectionStatusChanged;
+        _connectionManager.WaitingPeersChanged -= OnWaitingPeersChanged;
         _orchestrator.SettingsChanged -= OnSettingsChanged;
         _orchestrator.StatesChanged -= OnOrchestratorStatesChanged;
+        _bleAdvertiser.StatusChanged -= OnBleStatusChanged;
         base.OnFormClosing(e);
     }
 
@@ -359,9 +409,13 @@ public sealed class LogForm : Form
             string shortBy = string.IsNullOrWhiteSpace(settings.UpdatedBy)
                 ? "none"
                 : (settings.UpdatedBy.Length <= 12 ? settings.UpdatedBy : settings.UpdatedBy[..12]);
+            string peerTag = st.State == ConnectionState.Connected && !string.IsNullOrWhiteSpace(st.PeerName)
+                ? $"  |  Peer: {st.PeerName}"
+                : string.Empty;
             _statusLabel.Text =
-                $"State: {st.State} [{transport}/{secTag}]  |  Host: {host}  |  Name: {cfg.DeviceName}  |  Settings v{settings.Version} (by {shortBy})";
+                $"State: {st.State} [{transport}/{secTag}]{peerTag}  |  BLE: {_bleAdvertiser.StatusSummary}  |  Host: {host}  |  Name: {cfg.DeviceName}  |  Settings v{settings.Version} (by {shortBy})";
             UpdateFeaturesLabel();
+            RefreshSwitchPhoneButton();
         }
         catch (Exception ex)
         {
@@ -369,7 +423,30 @@ public sealed class LogForm : Form
         }
     }
 
+    private void OnWaitingPeersChanged() => RunOnUi(RefreshSwitchPhoneButton);
+
+    private void RefreshSwitchPhoneButton()
+    {
+        var st = _connectionManager.Status;
+        var waiting = _connectionManager.WaitingPeers;
+        if (st.State == ConnectionState.Connected && waiting.Count > 0)
+        {
+            var next = waiting[0];
+            _switchPhoneButton.Text = $"Switch to {next.DeviceName}";
+            _switchPhoneButton.Tag = next.DeviceId;
+            _switchPhoneButton.Visible = true;
+        }
+        else
+        {
+            _switchPhoneButton.Visible = false;
+            _switchPhoneButton.Tag = null;
+        }
+    }
+
     private void OnConnectionStatusChanged(ConnectionStatus status) =>
+        RunOnUi(() => _ = RefreshHeaderAsync());
+
+    private void OnBleStatusChanged(string statusSummary) =>
         RunOnUi(() => _ = RefreshHeaderAsync());
 
     private void OnSettingsChanged(SettingsDocument settings) =>
@@ -400,6 +477,8 @@ public sealed class LogForm : Form
         _suppressUiEvents = true;
         try
         {
+            bool allEnabled = settings.MicEnabled && settings.PcAudioEnabled && settings.PhoneAudioEnabled;
+            _allAudioButton.Text = allEnabled ? "Disable All Audio" : "Enable All Audio";
             _micCheckBox.Checked = settings.MicEnabled;
             _pcAudioCheckBox.Checked = settings.PcAudioEnabled;
             _phoneAudioCheckBox.Checked = settings.PhoneAudioEnabled;

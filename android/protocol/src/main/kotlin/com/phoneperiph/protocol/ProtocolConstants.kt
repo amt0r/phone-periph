@@ -17,6 +17,35 @@ object ProtocolConstants {
     const val UDP_KDF_DOMAIN: String = "phoneperiph-udp-v2"
     const val USB_WAKE_MAGIC: String = "PPW2"
 
+    const val AUTH_FAIL_REASON_BUSY: String = "busy"
+    const val BYE_REASON_SWITCHED_TO_OTHER_DEVICE: String = "switched_to_other_device"
+    const val BYE_REASON_PC_SHUTDOWN: String = "pc_shutdown"
+    const val BYE_REASON_AGENT_STOPPED: String = "agent_stopped"
+
+    fun isPcShutdownByeReason(reason: String?): Boolean =
+        reason == BYE_REASON_PC_SHUTDOWN || reason == BYE_REASON_AGENT_STOPPED
+
+    fun formatBusyAuthFailReason(activePeerName: String?): String {
+        val trimmed = activePeerName?.trim()
+        return if (trimmed.isNullOrEmpty()) {
+            AUTH_FAIL_REASON_BUSY
+        } else {
+            "$AUTH_FAIL_REASON_BUSY:$trimmed"
+        }
+    }
+
+    fun isBusyAuthFailReason(reason: String?): Boolean =
+        !reason.isNullOrEmpty() &&
+            (reason == AUTH_FAIL_REASON_BUSY || reason.startsWith("$AUTH_FAIL_REASON_BUSY:"))
+
+    fun extractBusyPeerName(reason: String?): String? {
+        if (reason.isNullOrEmpty() || !reason.startsWith("$AUTH_FAIL_REASON_BUSY:")) {
+            return null
+        }
+        val peerName = reason.substring(AUTH_FAIL_REASON_BUSY.length + 1).trim()
+        return peerName.ifEmpty { null }
+    }
+
     /** Header flag bit 0: audio gap/silence marker (payload may be empty). */
     const val FLAG_GAP_OR_SILENCE: Int = 0x0001
 
@@ -30,6 +59,9 @@ object ProtocolConstants {
     const val DEFAULT_UDP_MEDIA_PORT: Int = 47802
     const val DEFAULT_USB_WAKE_PORT: Int = 47803
     const val MAX_UDP_FRAME_BYTES: Int = 1200
+    const val BLE_PRESENCE_SERVICE_UUID: String = "7b8f4c10-9a2e-4f3b-8c1d-5e6a7b8c9d01"
+    const val BLE_MANUFACTURER_ID: Int = 0x1337
+    const val BLE_PRESENCE_PAYLOAD: String = "PhonePeriph"
 
     val DEFAULT_V2_CAPS: List<String> = listOf(
         "mic",

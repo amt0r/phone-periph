@@ -25,6 +25,8 @@ import com.phoneperiph.feature.MouseFeature
 import com.phoneperiph.feature.UserActionReason
 import com.phoneperiph.protocol.PairingPayload
 import com.phoneperiph.protocol.SettingsDocument
+import com.phoneperiph.service.CompanionPresenceManager
+import com.phoneperiph.service.CompanionPresenceUiState
 import com.phoneperiph.service.LinkService
 import com.phoneperiph.service.LinkServiceStatus
 import com.phoneperiph.service.LinkServiceStatusHolder
@@ -59,7 +61,8 @@ data class MainUiState(
     val permissionSummary: PermissionSummary = PermissionSummary(),
     val localInterfaces: List<LocalNetworkInterface> = emptyList(),
     val logLines: List<String> = emptyList(),
-    val autoStartOnBoot: Boolean = false
+    val autoStartOnBoot: Boolean = false,
+    val companionPresence: CompanionPresenceUiState = CompanionPresenceUiState(),
 )
 
 @HiltViewModel
@@ -69,6 +72,7 @@ class MainViewModel @Inject constructor(
     private val logBuffer: LogBuffer,
     private val serviceStatusHolder: LinkServiceStatusHolder,
     private val featureOrchestrator: FeatureOrchestrator,
+    private val companionPresenceManager: CompanionPresenceManager,
     private val mouseFeature: MouseFeature,
     private val keyboardFeature: KeyboardFeature
 ) : ViewModel() {
@@ -99,7 +103,8 @@ class MainViewModel @Inject constructor(
         permissionSummary,
         localInterfaces,
         logBuffer.lines,
-        autoStartOnBootInput
+        autoStartOnBootInput,
+        companionPresenceManager.state,
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val status = values[4] as LinkServiceStatus
@@ -118,7 +123,8 @@ class MainViewModel @Inject constructor(
             permissionSummary = values[8] as PermissionSummary,
             localInterfaces = status.localInterfaces.ifEmpty { fallbackIfaces },
             logLines = values[10] as List<String>,
-            autoStartOnBoot = values[11] as Boolean
+            autoStartOnBoot = values[11] as Boolean,
+            companionPresence = values[12] as CompanionPresenceUiState,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -127,7 +133,8 @@ class MainViewModel @Inject constructor(
             permissionSummary = permissionSummary.value,
             localInterfaces = localInterfaces.value,
             logLines = logBuffer.lines.value,
-            autoStartOnBoot = autoStartOnBootInput.value
+            autoStartOnBoot = autoStartOnBootInput.value,
+            companionPresence = companionPresenceManager.state.value,
         )
     )
 
@@ -211,6 +218,7 @@ class MainViewModel @Inject constructor(
         viewModelScope.launch {
             persistJob?.cancel()
             repository.clearPairing()
+            companionPresenceManager.disassociateAll()
             LinkService.savePairedFlag(appContext, false)
             hostInput.value = ""
             secretInput.value = ""
@@ -421,6 +429,29 @@ class MainViewModel @Inject constructor(
 
     fun logBatterySettingsError(t: Throwable) {
         logBuffer.e(TAG, "Failed opening battery settings", t)
+    }
+
+    fun getCompanionPresenceManager(): CompanionPresenceManager = companionPresenceManager
+
+    fun onCompanionAssociated(associationInfo: android.companion.AssociationInfo? = null) {
+        companionPresenceManager.onAssociationCreated(associationInfo)
+        val st = companionPresenceManager.state.value
+        pairingMessage.value = if (st.associated) {
+            "BLE auto-connect linked (${st.deviceLabel ?: "PC"})"
+        } else {
+            "BLE association saved"
+        }
+    }
+
+    fun onCompanionAssociationError(detail: String) {
+        val msg = "BLE auto-connect link failed: $detail"
+        pairingMessage.value = msg
+        logBuffer.w(TAG, msg)
+    }
+
+    fun unlinkCompanionBle() {
+        companionPresenceManager.disassociateAll()
+        pairingMessage.value = "BLE auto-connect unlinked"
     }
 
     private fun schedulePersist() {

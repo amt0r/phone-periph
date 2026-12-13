@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Runtime.InteropServices;
 using Microsoft.Extensions.Logging;
+using Microsoft.Win32;
 using PhonePeriph.Agent.Config;
 using PhonePeriph.Agent.Features;
 using PhonePeriph.Agent.Session;
@@ -29,6 +30,8 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly NotifyIcon _notifyIcon;
     private readonly ContextMenuStrip _menu;
     private readonly ToolStripMenuItem _autostartItem;
+    private readonly ToolStripMenuItem _switchPhoneItem;
+    private readonly ToolStripMenuItem _allAudioToggleItem;
     private readonly ToolStripMenuItem _micToggleItem;
     private readonly ToolStripMenuItem _micStatusItem;
     private readonly ToolStripMenuItem _pcAudioToggleItem;
@@ -36,6 +39,8 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly ToolStripMenuItem _phoneAudioToggleItem;
     private readonly ToolStripMenuItem _phoneAudioStatusItem;
     private readonly Dictionary<ConnectionState, Icon> _stateIcons;
+    private string _lastNeedsActionTipKey = string.Empty;
+    private CancellationTokenSource? _needsActionBalloonCts;
 
     public TrayApplicationContext(
         AgentPaths paths,
@@ -68,6 +73,16 @@ public sealed class TrayApplicationContext : ApplicationContext
 
         var showLogItem = new ToolStripMenuItem("Show log & settings", null, (_, _) => ShowLogWindow());
         var pairQrItem = new ToolStripMenuItem("Pair Phone (QR)...", null, (_, _) => ShowQrPairingWindow());
+        _switchPhoneItem = new ToolStripMenuItem("Switch phone") { Visible = false };
+        _switchPhoneItem.Click += (_, _) =>
+        {
+            if (_switchPhoneItem.Tag is string targetId && !string.IsNullOrEmpty(targetId))
+            {
+                SwitchToWaitingPhone(targetId);
+            }
+        };
+
+        _allAudioToggleItem = new ToolStripMenuItem("Enable All Audio", null, (_, _) => ToggleAllAudio());
 
         _micToggleItem = new ToolStripMenuItem("Mic", null, (_, _) => ToggleFeature(MicFeature.FeatureId));
         _micStatusItem = new ToolStripMenuItem("  Local: Off | Remote: Off") { Enabled = false };
@@ -90,6 +105,9 @@ public sealed class TrayApplicationContext : ApplicationContext
         {
             showLogItem,
             pairQrItem,
+            _switchPhoneItem,
+            new ToolStripSeparator(),
+            _allAudioToggleItem,
             new ToolStripSeparator(),
             _micToggleItem,
             _micStatusItem,
@@ -107,6 +125,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         {
             _autostartItem.Checked = _autostartManager.IsEnabled();
             RefreshFeatureMenuItems();
+            RefreshSwitchPhoneMenuItem();
         };
 
         _notifyIcon = new NotifyIcon
@@ -119,10 +138,13 @@ public sealed class TrayApplicationContext : ApplicationContext
         _notifyIcon.DoubleClick += (_, _) => ShowLogWindow();
 
         _connectionManager.StatusChanged += OnConnectionStatusChanged;
+        _connectionManager.WaitingPeersChanged += OnWaitingPeersChanged;
         _orchestrator.SettingsChanged += OnOrchestratorChanged;
         _orchestrator.StatesChanged += OnOrchestratorStatesChanged;
+        SystemEvents.SessionEnding += OnSessionEnding;
         ApplyConnectionStatus(_connectionManager.Status);
         RefreshFeatureMenuItems();
+        RefreshSwitchPhoneMenuItem();
 
         if (!string.IsNullOrEmpty(_configStore.FirstRunSecret))
         {
@@ -134,6 +156,23 @@ public sealed class TrayApplicationContext : ApplicationContext
         }
 
         _logger.LogInformation("Tray icon initialized (autostart={Autostart})", _autostartItem.Checked);
+    }
+
+    private void ToggleAllAudio()
+    {
+        var s = _orchestrator.CurrentSettings;
+        bool enableAll = !(s.MicEnabled && s.PcAudioEnabled && s.PhoneAudioEnabled);
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await _orchestrator.SetAllAudioEnabledAsync(enableAll).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed toggling all audio features from tray");
+            }
+        });
     }
 
     private void ToggleFeature(string featureId)
@@ -152,9 +191,136 @@ public sealed class TrayApplicationContext : ApplicationContext
         });
     }
 
+    private void SwitchToWaitingPhone(string targetDeviceId)
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await _connectionManager.SwitchToPeerAsync(targetDeviceId).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed switching to waiting phone '{DeviceId}'", targetDeviceId);
+            }
+        });
+    }
+
+    private void OnWaitingPeersChanged() => PostToUi(RefreshSwitchPhoneMenuItem);
+
+    private void RefreshSwitchPhoneMenuItem()
+    {
+        var status = _connectionManager.Status;
+        var waiting = _connectionManager.WaitingPeers;
+        _switchPhoneItem.DropDownItems.Clear();
+
+        if (status.State != ConnectionState.Connected || waiting.Count == 0)
+        {
+            _switchPhoneItem.Visible = false;
+            _switchPhoneItem.Tag = null;
+            return;
+        }
+
+        if (waiting.Count == 1)
+        {
+            var peer = waiting[0];
+            _switchPhoneItem.Text = $"Switch to {peer.DeviceName} ({peer.RemoteIp})";
+            _switchPhoneItem.Tag = peer.DeviceId;
+            _switchPhoneItem.Visible = true;
+            return;
+        }
+
+        _switchPhoneItem.Text = $"Switch phone ({waiting.Count} waiting)";
+        _switchPhoneItem.Tag = null;
+        foreach (var peer in waiting)
+        {
+            var item = new ToolStripMenuItem($"{peer.DeviceName} ({peer.RemoteIp})");
+            string peerId = peer.DeviceId;
+            item.Click += (_, _) => SwitchToWaitingPhone(peerId);
+            _switchPhoneItem.DropDownItems.Add(item);
+        }
+        _switchPhoneItem.Visible = true;
+    }
+
     private void OnOrchestratorChanged(SettingsDocument _) => PostToUi(RefreshFeatureMenuItems);
 
-    private void OnOrchestratorStatesChanged() => PostToUi(RefreshFeatureMenuItems);
+    private void OnOrchestratorStatesChanged() => PostToUi(() =>
+    {
+        RefreshFeatureMenuItems();
+        SchedulePhoneActionBalloonCheck();
+    });
+
+    private void SchedulePhoneActionBalloonCheck()
+    {
+        var remote = _orchestrator.RemoteStates;
+        var pending = FeatureOrchestrator.ManagedFeatures
+            .Where(id => remote.TryGetValue(id, out var st) && st.Status == FeatureStatus.NeedsUserAction)
+            .Select(id => $"{id}:{remote[id].Detail}")
+            .ToList();
+
+        if (pending.Count == 0)
+        {
+            _lastNeedsActionTipKey = string.Empty;
+            _needsActionBalloonCts?.Cancel();
+            _needsActionBalloonCts?.Dispose();
+            _needsActionBalloonCts = null;
+            return;
+        }
+
+        string key = string.Join("|", pending);
+        if (string.Equals(key, _lastNeedsActionTipKey, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _needsActionBalloonCts?.Cancel();
+        _needsActionBalloonCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _needsActionBalloonCts = cts;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(400, cts.Token).ConfigureAwait(false);
+                PostToUi(() =>
+                {
+                    if (cts.IsCancellationRequested) return;
+                    var currentRemote = _orchestrator.RemoteStates;
+                    var labels = new List<string>();
+                    foreach (string id in FeatureOrchestrator.ManagedFeatures)
+                    {
+                        if (currentRemote.TryGetValue(id, out var st) && st.Status == FeatureStatus.NeedsUserAction)
+                        {
+                            labels.Add(id switch
+                            {
+                                MicFeature.FeatureId => "Microphone",
+                                PhoneAudioFeature.FeatureId => "Phone Audio",
+                                _ => id
+                            });
+                        }
+                    }
+                    if (labels.Count == 0) return;
+
+                    string currentKey = string.Join("|", FeatureOrchestrator.ManagedFeatures
+                        .Where(id => currentRemote.TryGetValue(id, out var st) && st.Status == FeatureStatus.NeedsUserAction)
+                        .Select(id => $"{id}:{currentRemote[id].Detail}"));
+                    if (string.Equals(currentKey, _lastNeedsActionTipKey, StringComparison.Ordinal)) return;
+
+                    _lastNeedsActionTipKey = currentKey;
+                    _notifyIcon.ShowBalloonTip(
+                        timeout: 4000,
+                        tipTitle: "PhonePeriph — Confirm on phone",
+                        tipText: $"Tap the PhonePeriph notification on your phone to activate {string.Join(" & ", labels)}.",
+                        tipIcon: ToolTipIcon.Info);
+                });
+            }
+            catch (OperationCanceledException)
+            {
+                // superseded
+            }
+        });
+    }
 
     private void PostToUi(Action action)
     {
@@ -173,6 +339,10 @@ public sealed class TrayApplicationContext : ApplicationContext
         var settings = _orchestrator.CurrentSettings;
         var local = _orchestrator.LocalStates;
         var remote = _orchestrator.RemoteStates;
+
+        bool allEnabled = settings.MicEnabled && settings.PcAudioEnabled && settings.PhoneAudioEnabled;
+        _allAudioToggleItem.Text = allEnabled ? "Disable All Audio" : "Enable All Audio";
+        _allAudioToggleItem.Checked = allEnabled;
 
         _micToggleItem.Checked = settings.MicEnabled;
         _micStatusItem.Text = FormatMenuStatusLine(
@@ -251,6 +421,20 @@ public sealed class TrayApplicationContext : ApplicationContext
         }
     }
 
+    private void OnSessionEnding(object? sender, SessionEndingEventArgs e)
+    {
+        _logger.LogInformation("Windows session ending ({Reason}); notifying connected phone and exiting", e.Reason);
+        try
+        {
+            _connectionManager.StopAsync(CancellationToken.None).Wait(TimeSpan.FromMilliseconds(1500));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Error stopping ConnectionManager during Windows session ending");
+        }
+        PostToUi(ExitApplication);
+    }
+
     private void ExitApplication()
     {
         _logger.LogInformation("Exit requested from tray menu");
@@ -263,9 +447,13 @@ public sealed class TrayApplicationContext : ApplicationContext
     {
         if (disposing)
         {
+            SystemEvents.SessionEnding -= OnSessionEnding;
             _connectionManager.StatusChanged -= OnConnectionStatusChanged;
+            _connectionManager.WaitingPeersChanged -= OnWaitingPeersChanged;
             _orchestrator.SettingsChanged -= OnOrchestratorChanged;
             _orchestrator.StatesChanged -= OnOrchestratorStatesChanged;
+            _needsActionBalloonCts?.Cancel();
+            _needsActionBalloonCts?.Dispose();
             _notifyIcon.Visible = false;
             _notifyIcon.Dispose();
             _menu.Dispose();
@@ -313,6 +501,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         };
 
         _notifyIcon.Text = text.Length <= 63 ? text : text[..63];
+        RefreshSwitchPhoneMenuItem();
     }
 
     private static Icon CreateCircleIcon(Color color)

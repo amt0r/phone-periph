@@ -386,4 +386,37 @@ public sealed class FeatureOrchestratorTests
 
         await orchestrator.DisposeAsync();
     }
+
+    [Fact]
+    public async Task SetAllAudioEnabledAsync_UpdatesAllThreeAudioFeaturesAtomicallyInOneRevision()
+    {
+        var (orchestrator, features, store) = CreateOrchestrator();
+        var session = new FakeSession();
+        await orchestrator.OnSessionConnectedAsync(session);
+
+        long vBefore = orchestrator.CurrentSettings.Version;
+        await orchestrator.SetAllAudioEnabledAsync(true);
+
+        var enabledSettings = orchestrator.CurrentSettings;
+        Assert.Equal(vBefore + 1, enabledSettings.Version);
+        Assert.True(enabledSettings.MicEnabled);
+        Assert.True(enabledSettings.PcAudioEnabled);
+        Assert.True(enabledSettings.PhoneAudioEnabled);
+        Assert.Equal(FeatureStatus.Active, features[MicFeature.FeatureId].State.Status);
+        Assert.Equal(FeatureStatus.Active, features[PcAudioFeature.FeatureId].State.Status);
+        Assert.Equal(FeatureStatus.Active, features[PhoneAudioFeature.FeatureId].State.Status);
+
+        await orchestrator.SetAllAudioEnabledAsync(false);
+
+        var disabledSettings = await store.GetSharedSettingsAsync();
+        Assert.Equal(vBefore + 2, disabledSettings.Version);
+        Assert.False(disabledSettings.MicEnabled);
+        Assert.False(disabledSettings.PcAudioEnabled);
+        Assert.False(disabledSettings.PhoneAudioEnabled);
+        Assert.Equal(FeatureStatus.Off, features[MicFeature.FeatureId].State.Status);
+        Assert.Equal(FeatureStatus.Off, features[PcAudioFeature.FeatureId].State.Status);
+        Assert.Equal(FeatureStatus.Off, features[PhoneAudioFeature.FeatureId].State.Status);
+
+        await orchestrator.DisposeAsync();
+    }
 }

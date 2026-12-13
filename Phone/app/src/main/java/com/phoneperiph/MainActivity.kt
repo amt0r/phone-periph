@@ -1,7 +1,11 @@
 package com.phoneperiph
 
 import android.Manifest
+import android.app.Activity
+import android.companion.AssociationInfo
+import android.companion.CompanionDeviceManager
 import android.content.Intent
+import android.content.IntentSender
 import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
@@ -12,7 +16,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -197,6 +203,65 @@ private fun MainScreen(
         viewModel.onMediaProjectionConsentResult(result.resultCode, result.data)
     }
 
+    val companionAssociationLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val assoc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                result.data?.getParcelableExtra(
+                    CompanionDeviceManager.EXTRA_ASSOCIATION,
+                    AssociationInfo::class.java
+                )
+            } else {
+                null
+            }
+            viewModel.onCompanionAssociated(assoc)
+        } else {
+            viewModel.onCompanionAssociationError("Cancelled by user (code=${result.resultCode})")
+        }
+    }
+
+    val startCompanionBleLink: () -> Unit = {
+        val mgr = viewModel.getCompanionPresenceManager()
+        val cdm = mgr.getManager()
+        if (!mgr.isSupported() || cdm == null) {
+            viewModel.onCompanionAssociationError("CompanionDeviceManager unsupported on this Android version")
+        } else {
+            val request = mgr.buildBleAssociationRequest(state.pairingConfig.pcName)
+            val callback = object : CompanionDeviceManager.Callback() {
+                override fun onAssociationPending(intentSender: IntentSender) {
+                    runCatching {
+                        companionAssociationLauncher.launch(
+                            IntentSenderRequest.Builder(intentSender).build()
+                        )
+                    }.onFailure { t ->
+                        viewModel.onCompanionAssociationError(t.message ?: t.javaClass.simpleName)
+                    }
+                }
+
+                @Deprecated("Deprecated in API 33")
+                @Suppress("OVERRIDE_DEPRECATION")
+                override fun onDeviceFound(chooserLauncher: IntentSender) {
+                    onAssociationPending(chooserLauncher)
+                }
+
+                override fun onAssociationCreated(associationInfo: AssociationInfo) {
+                    viewModel.onCompanionAssociated(associationInfo)
+                }
+
+                override fun onFailure(error: CharSequence?) {
+                    viewModel.onCompanionAssociationError(error?.toString() ?: "no matching PC BLE beacon found")
+                }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                cdm.associate(request, ContextCompat.getMainExecutor(context), callback)
+            } else {
+                @Suppress("DEPRECATION")
+                cdm.associate(request, callback, null)
+            }
+        }
+    }
+
     val launchPermissionsPrompt: () -> Unit = {
         val perms = buildList {
             add(Manifest.permission.RECORD_AUDIO)
@@ -315,6 +380,8 @@ private fun MainScreen(
                     onResolveUserAction = handleUserAction,
                     onRefreshInterfaces = viewModel::refreshNetworkInterfaces,
                     onScanQr = startQrScan,
+                    onLinkCompanionBle = startCompanionBleLink,
+                    onUnlinkCompanionBle = viewModel::unlinkCompanionBle,
                     onOpenPasteUri = {
                         pasteUriText = ""
                         showPasteUriDialog = true
@@ -438,6 +505,8 @@ private fun MainContent(
     onResolveUserAction: (String, UserActionReason) -> Unit,
     onRefreshInterfaces: () -> Unit,
     onScanQr: () -> Unit,
+    onLinkCompanionBle: () -> Unit,
+    onUnlinkCompanionBle: () -> Unit,
     onOpenPasteUri: () -> Unit,
     onClearPairing: () -> Unit,
     onOpenBatterySettings: () -> Unit
@@ -835,6 +904,38 @@ private fun MainContent(
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.primary
                 )
+            }
+
+            if (state.companionPresence.supported) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        val cp = state.companionPresence
+                        val bleSummary = when {
+                            cp.associated && cp.observing -> "Linked (${cp.deviceLabel ?: "PC"}, observing)"
+                            cp.associated -> "Linked (${cp.deviceLabel ?: "PC"}, inactive)"
+                            else -> "Not linked"
+                        }
+                        Text(text = "BLE Auto-Connect: $bleSummary", fontWeight = FontWeight.Medium, fontSize = 12.sp)
+                        cp.lastEvent?.let { ev ->
+                            Text(text = "Last event: $ev", fontSize = 10.sp, lineHeight = 12.sp)
+                        }
+                    }
+                    Button(onClick = onLinkCompanionBle) {
+                        Text(if (state.companionPresence.associated) "Re-link BLE" else "Link PC BLE", fontSize = 11.sp)
+                    }
+                    if (state.companionPresence.associated) {
+                        OutlinedButton(onClick = onUnlinkCompanionBle) {
+                            Text("Unlink", fontSize = 11.sp)
+                        }
+                    }
+                }
             }
 
             Row(
