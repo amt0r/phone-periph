@@ -34,6 +34,7 @@ data class LinkServiceStatus(
     val fgsAckSeq: Long = 0L,
     val mediaProjectionAckSeq: Long = 0L,
     val quickStartActive: Boolean = false,
+    val mainActivityResumed: Boolean = false,
 )
 
 @Singleton
@@ -47,6 +48,10 @@ class LinkServiceStatusHolder @Inject constructor() {
 
     fun setQuickStartActive(active: Boolean) {
         update { it.copy(quickStartActive = active) }
+    }
+
+    fun setMainActivityResumed(resumed: Boolean) {
+        update { it.copy(mainActivityResumed = resumed) }
     }
 
     fun bumpFgsAck() {

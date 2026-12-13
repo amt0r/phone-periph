@@ -101,6 +101,7 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
     @Inject lateinit var micForegroundController: MicForegroundController
     @Inject lateinit var mediaProjectionForegroundController: MediaProjectionForegroundController
     @Inject lateinit var phoneAudioFeature: PhoneAudioFeature
+    @Inject lateinit var overlayActionPromptController: OverlayActionPromptController
     @Inject lateinit var nsdAdvertiser: NsdAdvertiser
     @Inject lateinit var nsdPcDiscovery: NsdPcDiscovery
     @Inject lateinit var usbWakeListener: UsbWakeListener
@@ -119,6 +120,7 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
     private var startedAtMs = 0L
     @Volatile private var microphoneFgsActive = false
     @Volatile private var mediaProjectionFgsActive = false
+    @Volatile private var foregroundWiuLatched = false
 
     private val autoRecoverRunnable = Runnable {
         if (LinkServiceRecoveryPolicy.shouldRecoverFromOnCreateFallback(
@@ -309,6 +311,9 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
         autoStopRequested = false
         val reason = intent?.getStringExtra(EXTRA_START_REASON) ?: "manual"
         val prewarmMic = intent?.getBooleanExtra(EXTRA_PREWARM_MICROPHONE, false) == true
+        if (isForegroundEligibleReason(reason)) {
+            foregroundWiuLatched = true
+        }
         val startedForeground = enterForegroundForStart(reason, prewarmMic)
         if (!startedForeground) {
             stopSelf()
@@ -419,10 +424,12 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
             }
             lastConsolidatedActionKey = null
         }
+        overlayActionPromptController.dismiss()
         micForegroundController.detach(this)
         mediaProjectionForegroundController.detach(this)
         microphoneFgsActive = false
         mediaProjectionFgsActive = false
+        foregroundWiuLatched = false
         heartbeatJob?.cancel()
         listenerJob?.cancel()
         reverseConnectorJob?.cancel()
@@ -447,7 +454,7 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
                 if (oldSession != null) {
                     runCatching { oldSession.sendByeAndClose("service_stopped") }
                 }
-                runCatching { featureOrchestrator.onSessionDisconnected() }
+                runCatching { featureOrchestrator.onSessionDisconnected(preserveMediaProjection = false) }
                     .onFailure { logBuffer.e(TAG, "Failed stopping features", it) }
                 if (logId != null) {
                     val avgRtt = oldSession?.rttStats?.value?.avgMs
@@ -582,6 +589,7 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
                 notification,
                 fgsType
             )
+            foregroundWiuLatched = true
             statusHolder.update { it.copy(fgsType = label) }
             logBuffer.i(
                 TAG,
@@ -722,13 +730,13 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
                 featureOrchestrator.localStates,
                 featureOrchestrator.settings,
                 featureOrchestrator.isConnected,
-                statusHolder.status.map { it.quickStartActive }.distinctUntilChanged(),
-            ) { states, settings, connected, quickStartActive ->
-                Triple(states, settings, connected to quickStartActive)
+                statusHolder.status.map { it.quickStartActive to it.mainActivityResumed }.distinctUntilChanged(),
+            ) { states, settings, connected, uiFlags ->
+                Triple(states, settings, Triple(connected, uiFlags.first, uiFlags.second))
             }.collect { (states, settings, flags) ->
-                val (connected, quickStartActive) = flags
+                val (connected, quickStartActive, mainActivityResumed) = flags
                 syncLocksWithActiveFeatures()
-                syncNeedsUserActionNotifications(states, quickStartActive)
+                syncNeedsUserActionNotifications(states, quickStartActive, mainActivityResumed)
                 if (connected && !quickStartActive) {
                     if (!settings.micEnabled &&
                         states[MicFeature.ID] == FeatureState.Off &&
@@ -1375,7 +1383,9 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
             val logId = activeSessionLogId
             activeSessionLogId = null
 
-            runCatching { featureOrchestrator.onSessionDisconnected() }
+            val closedReason = (closedSession.state.value as? SessionState.Closed)?.reason
+            val willAutoStop = LinkServiceRecoveryPolicy.shouldAutoStopOnSessionClose(closedReason)
+            runCatching { featureOrchestrator.onSessionDisconnected(preserveMediaProjection = !willAutoStop) }
             syncLocksWithActiveFeatures()
             if (logId != null) {
                 runCatching {
@@ -1393,8 +1403,7 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
                     udpActive = false
                 )
             }
-            val closedReason = (closedSession.state.value as? SessionState.Closed)?.reason
-            if (LinkServiceRecoveryPolicy.shouldAutoStopOnSessionClose(closedReason)) {
+            if (willAutoStop) {
                 stopSelfCleanly("pc_shutdown")
             } else {
                 updateServiceNotification("Reconnecting to PC...")
@@ -1624,17 +1633,32 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
         }
     }
 
+    private fun isForegroundEligibleReason(reason: String): Boolean =
+        reason == "user" ||
+            reason == "qs_tile" ||
+            reason.startsWith("qs_tile") ||
+            reason.startsWith("notification_consolidated") ||
+            reason.startsWith("notification_start_mic") ||
+            reason.startsWith("notification_cast_audio") ||
+            reason.startsWith("overlay_")
+
     private fun syncNeedsUserActionNotifications(
         states: Map<String, FeatureState>,
         quickStartActive: Boolean = statusHolder.status.value.quickStartActive,
+        mainActivityResumed: Boolean = statusHolder.status.value.mainActivityResumed,
     ) {
         val nm = getSystemService(NotificationManager::class.java) ?: return
-        val consolidated = QuickStartPolicy.consolidateNeedsUserActions(states, quickStartActive)
+        val consolidated = QuickStartPolicy.consolidateNeedsUserActions(
+            states = states,
+            quickStartActive = quickStartActive,
+            mainActivityResumed = mainActivityResumed,
+        )
         if (consolidated == null) {
             if (lastConsolidatedActionKey != null) {
                 lastConsolidatedActionKey = null
                 nm.cancel(CONSOLIDATED_ACTION_NOTIF_ID)
             }
+            overlayActionPromptController.dismiss()
             return
         }
 
@@ -1643,6 +1667,7 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
         if (lastConsolidatedActionKey != key) {
             lastConsolidatedActionKey = key
             nm.notify(CONSOLIDATED_ACTION_NOTIF_ID, buildConsolidatedActionNotification(consolidated))
+            overlayActionPromptController.show(consolidated)
             logBuffer.i(TAG, "Raised consolidated NeedsUserAction notification: $key")
         }
     }
@@ -1690,12 +1715,21 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        val startMicIntent = PendingIntent.getActivity(
-            this,
-            2,
-            QuickStartActivity.createEnableMicIntent(this, reason = "notification_start_mic"),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
+        val startMicIntent = if (foregroundWiuLatched && hasRecordAudioPermission()) {
+            PendingIntent.getService(
+                this,
+                2,
+                createStartMicIntent(this, reason = "notification_start_mic_direct"),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+        } else {
+            PendingIntent.getActivity(
+                this,
+                2,
+                QuickStartActivity.createEnableMicIntent(this, reason = "notification_start_mic"),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+        }
 
         val stopMicIntent = PendingIntent.getService(
             this,

@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.provider.Settings
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -22,6 +23,7 @@ import com.phoneperiph.feature.KeyboardTxStats
 import com.phoneperiph.feature.MicAudioSource
 import com.phoneperiph.feature.ModifierState
 import com.phoneperiph.feature.MouseFeature
+import com.phoneperiph.feature.PhoneAudioFeature
 import com.phoneperiph.feature.UserActionReason
 import com.phoneperiph.protocol.PairingPayload
 import com.phoneperiph.protocol.SettingsDocument
@@ -46,7 +48,8 @@ import javax.inject.Inject
 
 data class PermissionSummary(
     val recordAudioGranted: Boolean = false,
-    val postNotificationsGranted: Boolean = true
+    val postNotificationsGranted: Boolean = true,
+    val overlayPermissionGranted: Boolean = false,
 )
 
 data class MainUiState(
@@ -72,6 +75,7 @@ class MainViewModel @Inject constructor(
     private val logBuffer: LogBuffer,
     private val serviceStatusHolder: LinkServiceStatusHolder,
     private val featureOrchestrator: FeatureOrchestrator,
+    private val phoneAudioFeature: PhoneAudioFeature,
     private val companionPresenceManager: CompanionPresenceManager,
     private val mouseFeature: MouseFeature,
     private val keyboardFeature: KeyboardFeature
@@ -449,6 +453,12 @@ class MainViewModel @Inject constructor(
         logBuffer.w(TAG, msg)
     }
 
+    fun hasActiveMediaProjection(): Boolean = phoneAudioFeature.hasActiveProjection()
+
+    fun setMainActivityResumed(resumed: Boolean) {
+        serviceStatusHolder.setMainActivityResumed(resumed)
+    }
+
     fun unlinkCompanionBle() {
         companionPresenceManager.disassociateAll()
         pairingMessage.value = "BLE auto-connect unlinked"
@@ -476,9 +486,11 @@ class MainViewModel @Inject constructor(
         } else {
             true
         }
+        val overlay = Settings.canDrawOverlays(appContext)
         return PermissionSummary(
             recordAudioGranted = mic,
-            postNotificationsGranted = notif
+            postNotificationsGranted = notif,
+            overlayPermissionGranted = overlay,
         )
     }
 

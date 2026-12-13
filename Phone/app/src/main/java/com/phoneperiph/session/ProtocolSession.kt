@@ -548,7 +548,7 @@ class ProtocolSession(
         const val DEFAULT_WRITE_TIMEOUT_MS = 5_000L
         const val DEFAULT_PING_INTERVAL_MS = 1_000L
         const val DEFAULT_RTT_LOG_INTERVAL_MS = 5_000L
-        const val DEFAULT_READ_IDLE_TIMEOUT_MS = 4_000L
+        const val DEFAULT_READ_IDLE_TIMEOUT_MS = 8_000L
 
         val DEFAULT_CAPS = ProtocolConstants.DEFAULT_V2_CAPS
 

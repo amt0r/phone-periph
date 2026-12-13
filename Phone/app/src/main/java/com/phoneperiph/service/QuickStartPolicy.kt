@@ -48,25 +48,21 @@ object QuickStartPolicy {
                 requestPhoneAudio = false,
             )
         }
-        if (snapshot.micEnabled || snapshot.phoneAudioEnabled) {
-            return TileLaunchPlan(
-                mode = TileLaunchMode.QUICK_START_ACTIVITY,
-                prewarmMic = snapshot.micEnabled,
-                requestPhoneAudio = snapshot.phoneAudioEnabled,
-            )
-        }
+        // Always start paired sessions via the 1-frame transparent QuickStartActivity so Android 16
+        // latches PROC_STATE_TOP (allowWiu:12) on LinkService, enabling 0-click PC mic toggles later.
         return TileLaunchPlan(
-            mode = TileLaunchMode.DIRECT_BACKGROUND_SERVICE,
-            prewarmMic = false,
-            requestPhoneAudio = false,
+            mode = TileLaunchMode.QUICK_START_ACTIVITY,
+            prewarmMic = snapshot.micEnabled,
+            requestPhoneAudio = snapshot.phoneAudioEnabled,
         )
     }
 
     fun consolidateNeedsUserActions(
         states: Map<String, FeatureState>,
         quickStartActive: Boolean,
+        mainActivityResumed: Boolean = false,
     ): ConsolidatedActionNotification? {
-        if (quickStartActive) return null
+        if (quickStartActive || mainActivityResumed) return null
 
         var needPermission = false
         var needMicForeground = false

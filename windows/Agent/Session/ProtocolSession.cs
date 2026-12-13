@@ -97,7 +97,7 @@ public sealed class ProtocolSession : ISession, IAsyncDisposable
         _handshakeTimeout = handshakeTimeout ?? TimeSpan.FromSeconds(10);
         _pingInterval = pingInterval ?? TimeSpan.FromSeconds(1);
         _rttLogInterval = rttLogInterval ?? TimeSpan.FromSeconds(5);
-        _readIdleTimeout = readIdleTimeout ?? TimeSpan.FromSeconds(4);
+        _readIdleTimeout = readIdleTimeout ?? TimeSpan.FromSeconds(8);
         _enableUdpMedia = enableUdpMedia;
         _preferredUdpPort = preferredUdpPort;
         _peerIpOverride = peerIpOverride;

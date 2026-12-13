@@ -216,7 +216,7 @@ class FeatureOrchestrator internal constructor(
         }
     }
 
-    suspend fun onSessionDisconnected() {
+    suspend fun onSessionDisconnected(preserveMediaProjection: Boolean = false) {
         mutex.withLock {
             detachSessionLoopsLocked()
             activeSession = null
@@ -225,8 +225,20 @@ class FeatureOrchestrator internal constructor(
                 lastReportedStates.clear()
             }
             _remoteStates.value = defaultRemoteStates()
-            runCatching { featureRegistry.stopAll() }
-                .onFailure { logBuffer.e(TAG, "Failed stopping features on disconnect", it) }
+            if (preserveMediaProjection) {
+                for ((id, feature) in featureRegistry.features) {
+                    runCatching {
+                        if (feature is PhoneAudioFeature) {
+                            feature.pauseForReconnect()
+                        } else {
+                            feature.stop()
+                        }
+                    }.onFailure { logBuffer.e(TAG, "Failed stopping feature '$id' on disconnect", it) }
+                }
+            } else {
+                runCatching { featureRegistry.stopAll() }
+                    .onFailure { logBuffer.e(TAG, "Failed stopping features on disconnect", it) }
+            }
         }
     }
 

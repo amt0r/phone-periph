@@ -87,7 +87,20 @@ class PhoneAudioFeature @Inject constructor(
     }
 
     override suspend fun stop() {
-        stopStreamingInternal(reason = "orchestrator_stop", releaseProjection = true)
+        stopStreamingInternal(reason = "orchestrator_stop", releaseProjection = true, demoteFgs = true)
+    }
+
+    /**
+     * Stops only the capture/send loop when the transport drops transiently, keeping the
+     * [android.media.projection.MediaProjection] token and FGS type alive so reconnect resumes
+     * streaming with zero extra user prompts.
+     */
+    suspend fun pauseForReconnect() {
+        stopStreamingInternal(
+            reason = "session_disconnected_keep_projection",
+            releaseProjection = false,
+            demoteFgs = false,
+        )
     }
 
     /**
@@ -108,6 +121,13 @@ class PhoneAudioFeature @Inject constructor(
                 transition(FeatureState.Error(detail))
             }
             return
+        }
+
+        mutex.withLock {
+            statsJob?.cancel()
+            statsJob = null
+            captureJob?.cancel()
+            captureJob = null
         }
 
         val attachResult = mediaProjectionBackend.attachProjectionResult(resultCode, data) { stopReason ->
@@ -262,7 +282,11 @@ class PhoneAudioFeature @Inject constructor(
         }
     }
 
-    private suspend fun stopStreamingInternal(reason: String, releaseProjection: Boolean) {
+    private suspend fun stopStreamingInternal(
+        reason: String,
+        releaseProjection: Boolean,
+        demoteFgs: Boolean = true,
+    ) {
         mutex.withLock {
             val wasActive = captureJob != null || _state.value != FeatureState.Off
             statsJob?.cancel()
@@ -272,8 +296,12 @@ class PhoneAudioFeature @Inject constructor(
             if (releaseProjection) {
                 activeSession = null
                 runCatching { mediaProjectionBackend.stopCapture() }
+            } else {
+                activeSession = null
             }
-            foregroundController.demoteFromMediaProjection(reason)
+            if (demoteFgs) {
+                foregroundController.demoteFromMediaProjection(reason)
+            }
             if (wasActive) {
                 transition(FeatureState.Off)
                 logBuffer.i(TAG, "PhoneAudio streaming stopped (reason=$reason, totalFrames=${totalFramesSent.get()})")

@@ -47,6 +47,7 @@ import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -278,6 +279,7 @@ private fun MainScreen(
             launchPermissionsPrompt()
         } else if (!mediaProjectionPromptInFlight) {
             mediaProjectionPromptInFlight = true
+            autoPromptedConsentForCurrentNeeds = true
             viewModel.onMediaProjectionConsentRequested(trigger)
             val mgr = context.getSystemService(MediaProjectionManager::class.java)
             if (mgr != null) {
@@ -332,6 +334,20 @@ private fun MainScreen(
         }
     }
 
+    LaunchedEffect(lifecycleState) {
+        val visible = lifecycleState.isAtLeast(Lifecycle.State.STARTED)
+        viewModel.setMainActivityResumed(visible)
+        if (lifecycleState.isAtLeast(Lifecycle.State.RESUMED)) {
+            viewModel.refreshPermissions()
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            viewModel.setMainActivityResumed(false)
+        }
+    }
+
     LaunchedEffect(
         lifecycleState,
         state.serviceStatus.quickStartActive,
@@ -367,7 +383,15 @@ private fun MainScreen(
                     onHostChange = viewModel::onHostChange,
                     onSecretChange = viewModel::onSecretChange,
                     onGrantPermissions = launchPermissionsPrompt,
-                    onStartService = viewModel::startService,
+                    onStartService = {
+                        viewModel.startService()
+                        val needMicOrCast = state.settings.micEnabled || state.settings.phoneAudioEnabled
+                        if (needMicOrCast && !state.permissionSummary.recordAudioGranted) {
+                            launchPermissionsPrompt()
+                        } else if (state.settings.phoneAudioEnabled && !viewModel.hasActiveMediaProjection()) {
+                            launchMediaProjectionConsent("start_service")
+                        }
+                    },
                     onStopService = viewModel::stopService,
                     onAutoStartOnBootChange = viewModel::setAutoStartOnBoot,
                     onSetFeatureEnabled = viewModel::setFeatureEnabled,
@@ -379,6 +403,14 @@ private fun MainScreen(
                     onOpenKeyboard = { currentScreen = AppScreen.KEYBOARD },
                     onResolveUserAction = handleUserAction,
                     onRefreshInterfaces = viewModel::refreshNetworkInterfaces,
+                    onOpenOverlaySettings = {
+                        val intent = Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:${context.packageName}")
+                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        runCatching { context.startActivity(intent) }
+                            .onFailure { err -> viewModel.logBatterySettingsError(err) }
+                    },
                     onScanQr = startQrScan,
                     onLinkCompanionBle = startCompanionBleLink,
                     onUnlinkCompanionBle = viewModel::unlinkCompanionBle,
@@ -504,6 +536,7 @@ private fun MainContent(
     onOpenKeyboard: () -> Unit,
     onResolveUserAction: (String, UserActionReason) -> Unit,
     onRefreshInterfaces: () -> Unit,
+    onOpenOverlaySettings: () -> Unit,
     onScanQr: () -> Unit,
     onLinkCompanionBle: () -> Unit,
     onUnlinkCompanionBle: () -> Unit,
@@ -562,6 +595,7 @@ private fun MainContent(
         append("\n")
         append("Mic=${state.permissionSummary.recordAudioGranted}")
         append(" | Notif=${state.permissionSummary.postNotificationsGranted}")
+        append(" | Overlay=${state.permissionSummary.overlayPermissionGranted}")
         append(" | BatOptIgnored=${state.serviceStatus.ignoringBatteryOptimizations}")
     }
 
@@ -855,19 +889,25 @@ private fun MainContent(
                     onClick = onGrantPermissions,
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text("Permissions", fontSize = 12.sp)
+                    Text("Permissions", fontSize = 11.sp)
+                }
+                OutlinedButton(
+                    onClick = onOpenOverlaySettings,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Overlay", fontSize = 11.sp)
                 }
                 OutlinedButton(
                     onClick = onOpenBatterySettings,
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text("Battery", fontSize = 12.sp)
+                    Text("Battery", fontSize = 11.sp)
                 }
                 OutlinedButton(
                     onClick = onRefreshInterfaces,
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text("Refresh IPs", fontSize = 12.sp)
+                    Text("IPs", fontSize = 11.sp)
                 }
             }
 

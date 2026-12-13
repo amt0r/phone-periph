@@ -32,7 +32,7 @@ class QuickStartPolicyTest {
     }
 
     @Test
-    fun `planTileStart uses direct background service for pcAudio only`() {
+    fun `planTileStart uses QuickStartActivity without mic prewarm when paired and audio toggles off`() {
         val plan = QuickStartPolicy.planTileStart(
             QuickStartPrefsSnapshot(
                 paired = true,
@@ -40,7 +40,7 @@ class QuickStartPolicyTest {
                 phoneAudioEnabled = false,
             )
         )
-        assertEquals(TileLaunchMode.DIRECT_BACKGROUND_SERVICE, plan.mode)
+        assertEquals(TileLaunchMode.QUICK_START_ACTIVITY, plan.mode)
         assertFalse(plan.prewarmMic)
         assertFalse(plan.requestPhoneAudio)
     }
@@ -94,6 +94,21 @@ class QuickStartPolicyTest {
             PhoneAudioFeature.ID to FeatureState.NeedsUserAction(UserActionReason.MEDIA_PROJECTION_CONSENT),
         )
         assertNull(QuickStartPolicy.consolidateNeedsUserActions(states, quickStartActive = true))
+    }
+
+    @Test
+    fun `consolidateNeedsUserActions suppresses while mainActivityResumed`() {
+        val states = mapOf(
+            MicFeature.ID to FeatureState.NeedsUserAction(UserActionReason.START_FROM_FOREGROUND),
+            PhoneAudioFeature.ID to FeatureState.NeedsUserAction(UserActionReason.MEDIA_PROJECTION_CONSENT),
+        )
+        assertNull(
+            QuickStartPolicy.consolidateNeedsUserActions(
+                states = states,
+                quickStartActive = false,
+                mainActivityResumed = true,
+            )
+        )
     }
 
     @Test

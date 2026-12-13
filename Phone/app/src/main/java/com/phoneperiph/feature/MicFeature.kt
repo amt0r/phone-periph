@@ -2,6 +2,7 @@ package com.phoneperiph.feature
 
 import android.media.MediaRecorder
 import com.phoneperiph.audio.AudioCaptureBackend
+import com.phoneperiph.audio.MediaProjectionCaptureBackend
 import com.phoneperiph.audio.OpusAudioCodec
 import com.phoneperiph.audio.Pcm16AudioCodec
 import com.phoneperiph.data.LogBuffer
@@ -141,7 +142,7 @@ class MicFeature @Inject constructor(
                 return
             }
 
-            val backend = captureBackends["standard"] ?: captureBackends.values.firstOrNull()
+            val backend = selectMicBackend()
             if (backend == null) {
                 transition(FeatureState.Error("No AudioCaptureBackend registered"))
                 return
@@ -262,7 +263,7 @@ class MicFeature @Inject constructor(
             statsJob = null
             captureJob?.cancel()
             captureJob = null
-            captureBackends.values.forEach { runCatching { it.stopCapture() } }
+            selectMicBackend()?.let { runCatching { it.stopCapture() } }
         }
     }
 
@@ -274,7 +275,7 @@ class MicFeature @Inject constructor(
             captureJob?.cancel()
             captureJob = null
             activeSession = null
-            captureBackends.values.forEach { runCatching { it.stopCapture() } }
+            selectMicBackend()?.let { runCatching { it.stopCapture() } }
             micForegroundController.demoteFromMicrophone(reason)
             if (wasActive) {
                 logBuffer.i(TAG, "Mic streaming stopped (reason=$reason)")
@@ -282,6 +283,10 @@ class MicFeature @Inject constructor(
             }
         }
     }
+
+    private fun selectMicBackend(): AudioCaptureBackend? =
+        captureBackends["standard"]
+            ?: captureBackends.entries.firstOrNull { it.key != MediaProjectionCaptureBackend.ID }?.value
 
     private fun transition(next: FeatureState) {
         val prev = _state.value

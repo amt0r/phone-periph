@@ -198,7 +198,9 @@ class QuickStartActivity : ComponentActivity() {
         } finally {
             statusHolder.setQuickStartActive(false)
             if (!isFinishing && !isDestroyed) {
-                finish()
+                runCatching { moveTaskToBack(true) }
+                finishAndRemoveTask()
+                disableTransitionAnimations()
             }
         }
     }
@@ -263,9 +265,7 @@ class QuickStartActivity : ComponentActivity() {
             needMic: Boolean,
             needPhoneAudio: Boolean,
         ): Intent = Intent(context, QuickStartActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
-                Intent.FLAG_ACTIVITY_CLEAR_TASK or
-                Intent.FLAG_ACTIVITY_NO_ANIMATION
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION
             putExtra(EXTRA_MODE, MODE_TILE_START)
             putExtra(EXTRA_START_SERVICE, true)
             putExtra(EXTRA_NEED_MIC, needMic)
@@ -279,9 +279,7 @@ class QuickStartActivity : ComponentActivity() {
             needPhoneAudio: Boolean,
             reason: String = "notification_consolidated_action",
         ): Intent = Intent(context, QuickStartActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
-                Intent.FLAG_ACTIVITY_CLEAR_TASK or
-                Intent.FLAG_ACTIVITY_NO_ANIMATION
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION
             putExtra(EXTRA_MODE, MODE_RESOLVE_ACTIONS)
             putExtra(EXTRA_START_SERVICE, false)
             putExtra(EXTRA_NEED_MIC, needMic)
@@ -293,9 +291,7 @@ class QuickStartActivity : ComponentActivity() {
             context: Context,
             reason: String = "notification_start_mic",
         ): Intent = Intent(context, QuickStartActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
-                Intent.FLAG_ACTIVITY_CLEAR_TASK or
-                Intent.FLAG_ACTIVITY_NO_ANIMATION
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION
             putExtra(EXTRA_MODE, MODE_ENABLE_MIC)
             putExtra(EXTRA_START_SERVICE, false)
             putExtra(EXTRA_NEED_MIC, true)
@@ -307,9 +303,7 @@ class QuickStartActivity : ComponentActivity() {
             context: Context,
             reason: String = "notification_cast_audio",
         ): Intent = Intent(context, QuickStartActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
-                Intent.FLAG_ACTIVITY_CLEAR_TASK or
-                Intent.FLAG_ACTIVITY_NO_ANIMATION
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION
             putExtra(EXTRA_MODE, MODE_CAST_AUDIO)
             putExtra(EXTRA_START_SERVICE, false)
             putExtra(EXTRA_NEED_MIC, false)
