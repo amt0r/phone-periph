@@ -14,6 +14,7 @@ Use an Android phone as a PC peripheral over LAN Wi-Fi or USB tethering, with au
 - **Reverse TLS 1.2/1.3 (`TCP 47801`)**: Phone connects outbound to the PC, pinning the PC's SHA-256 leaf certificate fingerprint scanned from QR.
 - **Encrypted UDP Media (`UDP 47802`)**: Opus audio (`~32 kbps` mono mic, `~96 kbps` stereo audio) and high-rate gyroscope motion use `AES-256-GCM` UDP; control frames, keyboard events, and mouse clicks (`FLAG_RELIABLE`) stay on TLS TCP.
 - **Automatic Discovery & Seamless USB Migration**: PC advertises `_phoneperiph-pc._tcp` via mDNS and sends signed USB wake beacons (`UDP 47803`) when USB tethering attaches, migrating live sessions seamlessly between `tls-lan` and `tls-usb`.
+- **Single-Active-Phone Lock & Quick Switch**: The first connected phone keeps the active session; any second paired phone enters `PC busy (<name>)` standby without interrupting the active device, and can be promoted from the Windows tray menu or log window via **Switch to \<Phone\>**.
 
 **Tested Baseline:** OnePlus 11 (`CPH2447`, Android 16 / OxygenOS 16, `compileSdk/targetSdk 36`, `minSdk 29`) and Windows 11 (`.NET 8`).
 
@@ -33,6 +34,8 @@ Run **PowerShell as Administrator** on Windows to allow inbound Reverse TLS and 
 New-NetFirewallRule -DisplayName "PhonePeriph TLS Inbound" -Direction Inbound -Protocol TCP -LocalPort 47801 -Action Allow -Profile Private
 New-NetFirewallRule -DisplayName "PhonePeriph UDP Media" -Direction Inbound -Protocol UDP -LocalPort 47802 -Action Allow -Profile Private
 ```
+
+> **Future Windows Installer Note:** Automated creation of these `TCP 47801` / `UDP 47802` (`Private` profile) firewall rules during elevated installation (and removal on uninstall) is a tracked requirement for the future Windows installer (see [docs/DECISIONS.md](docs/DECISIONS.md) D45).
 
 ### 2. Build & Install the Android App
 From the repository root in PowerShell:
@@ -73,6 +76,16 @@ Make sure your phone and PC are on the same LAN Wi-Fi (or connected via USB teth
 3. Verify the Windows tray icon turns **LimeGreen** (`Connected`) and the phone status header shows `Mode: Reverse TLS | TLS: TLSv1.3 (pin=...) | UDP: ready`.
 
 To switch PCs or re-pair after regenerating the PC certificate, tap **Unpair** on the phone and scan the new QR code.
+
+#### Optional: Link PC Bluetooth / BLE Auto-Connect (`CompanionDeviceManager`)
+After QR pairing, you can associate your PC for `CompanionDeviceManager` presence observation (`LinkService` background wake when the PC appears over Bluetooth/BLE):
+
+1. Make sure Bluetooth is turned **On** on both Windows and Android, and `PhonePeriph.Agent.exe` is running.
+2. On Android, tap **Link PC BLE**.
+3. If the Android picker (`Choose a device to be managed by PhonePeriph`) stays empty or does not list your PC automatically (common on adapters/drivers whose Windows BLE advertisements are not seen over the air):
+   - On Windows, open **Settings -> Bluetooth & devices -> Devices -> More Bluetooth settings** (or run `bthprops.cpl`), check **Discovery -> Allow Bluetooth devices to find this PC**, and click **Apply**.
+   - Re-open **Link PC BLE** on Android, select your PC (`AMT0R`) once it appears, and confirm the prompt (`BLE Auto-Connect: Linked (<PC>, observing)`).
+   - **Important (Privacy & Security):** Uncheck **Allow Bluetooth devices to find this PC** afterward — it is only needed once during initial association and is not required for ongoing use.
 
 ### 5. Using Each Feature
 
@@ -155,6 +168,8 @@ Key `config.json` options:
 - **`TLS certificate pin mismatch`:** Occurs if `%AppData%\PhonePeriph\pc-cert.pfx` was deleted/regenerated on Windows. Tap **Unpair** on the phone and re-scan the QR code from **Pair Phone (QR)...**.
 - **Feature stays in `NeedsUserAction`:** Tap the action button in the Android error banner or notification (**Grant Permission**, **Grant Cast Consent**, or **Start from Foreground**).
 - **Mouse or keyboard stops working in a specific Windows app:** Windows **UIPI** blocks synthetic `SendInput` into elevated (Administrator) windows such as Task Manager or elevated PowerShell when `PhonePeriph.Agent.exe` runs un-elevated. Focus a normal window or run the agent elevated if needed.
+- **Second phone shows `PC busy (<DeviceName>)`:** Another phone is already connected to this PC. Either keep using the active phone (the second phone stays in standby and connects automatically if the first disconnects), or click **Switch to \<Phone\>** in the Windows tray menu or **Show log & settings** window to hand over immediately.
+- **`Link PC BLE` shows no devices (`Looking for a device`):** Open Windows **Settings -> Bluetooth & devices -> Devices -> More Bluetooth settings** (or `bthprops.cpl`), temporarily check **Discovery -> Allow Bluetooth devices to find this PC** so Android's `BluetoothDeviceFilter` can discover the PC during initial association, select your PC on the phone, and **uncheck that option afterward**. *(Note: Some adapters/drivers, such as Realtek `USB\VID_0BDA&PID_4853` driver `1.9.1051.3004`, report BLE advertising `Started` in Windows without transmitting observable BLE beacons over the air; on those PCs use the 1-tap Quick Settings tile `PhonePeriph`.)*
 
 ---
 
@@ -209,5 +224,11 @@ dotnet test windows\PcAgent.sln
 - **Stage 9 — Air Mouse & Keyboard:** Gyroscope air mouse, live diff keyboard + sticky modifiers, `SendInput` + UIPI warning, screen-lifecycle auto-start.
 - **Stage 10 — Reverse TLS, QR Pairing, Opus & Encrypted UDP:** Outbound TLS 1.2/1.3 cert pinning, QR pairing, Concentus Opus, `AES-256-GCM` UDP media, signed USB wake beacons.
 - **S7b — Background Kill Recovery:** `android:stopWithTask="false"` + `LinkServiceRecoveryPolicy` for automatic `START_STICKY` recovery after OS kills while respecting explicit **Stop service**.
+
+### Realistic Lifecycle Mode Verification Checklist (Quick Settings Tile, Empty Recents, Auto-Stop)
+1. **Empty Recents & Opt-In Boot Start:** Install the APK, open `PhonePeriph` once (confirm **Start on phone boot** is **Off** by default), press Home/Back and open Android **Recents** — confirm no `PhonePeriph` card remains in Recents. Reboot the phone and confirm no `PhonePeriph LinkService` notification appears automatically.
+2. **1-Tap Quick Settings Tile:** Swipe down Android Quick Settings, edit tiles, and add **PhonePeriph**. With the Windows Agent running, tap the **PhonePeriph** tile once: confirm `LinkService` starts without opening `MainActivity` (Recents remains empty), connects within `0.1–2 s`, and the tile subtitle updates to the PC name. Long-press the tile to verify `MainActivity` opens via `QS_TILE_PREFERENCES`.
+3. **Auto-Stop on PC Exit / Windows Shutdown:** With the phone connected, right-click the Windows tray icon -> **Exit** (or shut down / sign out of Windows). Confirm the phone receives `Bye("pc_shutdown")`, stops `LinkService`, removes the notification, and resets the Quick Settings tile to `Off` without manual interaction.
+4. **Auto-Stop on 3-Minute Unreachable Timeout:** Start `LinkService` via the Quick Settings tile while the PC Agent is closed, leave it disconnected for 3 minutes (`180 s`), and confirm `LinkService` logs `PC unreachable for 180s; auto-stopping LinkService` and clears the notification automatically.
 
 See [docs/PROTOCOL.md](docs/PROTOCOL.md), [docs/DECISIONS.md](docs/DECISIONS.md), and [docs/SPIKES.md](docs/SPIKES.md) for protocol details, architectural decisions, and real-device verification logs.
