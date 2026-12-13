@@ -64,6 +64,8 @@ class PhoneAudioFeature @Inject constructor(
     @Volatile private var lastRmsDbfs: Double = -96.0
     @Volatile private var opusCodec: OpusAudioCodec? = null
 
+    fun hasActiveProjection(): Boolean = mediaProjectionBackend.hasActiveProjection()
+
     override suspend fun start(session: Session) {
         startStreamingInternal(
             params = AudioParams(DEFAULT_SAMPLE_RATE, DEFAULT_CHANNELS, AudioParams.CODEC_PCM16),

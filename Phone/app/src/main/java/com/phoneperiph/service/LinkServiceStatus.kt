@@ -30,7 +30,10 @@ data class LinkServiceStatus(
     val wakeLockMode: String = "none",
     val screenInteractive: Boolean = true,
     val ignoringBatteryOptimizations: Boolean = false,
-    val uptimeSeconds: Long = 0L
+    val uptimeSeconds: Long = 0L,
+    val fgsAckSeq: Long = 0L,
+    val mediaProjectionAckSeq: Long = 0L,
+    val quickStartActive: Boolean = false,
 )
 
 @Singleton
@@ -40,5 +43,17 @@ class LinkServiceStatusHolder @Inject constructor() {
 
     fun update(transform: (LinkServiceStatus) -> LinkServiceStatus) {
         _status.value = transform(_status.value)
+    }
+
+    fun setQuickStartActive(active: Boolean) {
+        update { it.copy(quickStartActive = active) }
+    }
+
+    fun bumpFgsAck() {
+        update { it.copy(fgsAckSeq = it.fgsAckSeq + 1L) }
+    }
+
+    fun bumpMediaProjectionAck() {
+        update { it.copy(mediaProjectionAckSeq = it.mediaProjectionAckSeq + 1L) }
     }
 }

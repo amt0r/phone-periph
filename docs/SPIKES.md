@@ -240,3 +240,35 @@ Validation log for real-device and OS-level assumptions on **OnePlus 11 (Android
   - **Recents swipe (`android:stopWithTask="false"`):** `onTaskRemoved called (started=true, desired=true)` logged at `06:35:44.357`; `LinkService` (PID `26093`) kept running with zero drop.
 - **Notes:** Android 14–16 still invalidates `MediaProjection` tokens when a process is killed by `o-kill(40)` (user must re-tap **Cast Audio** if `phoneAudio` was active), whereas the reverse TLS link, UDP media path, and `pcAudio` recover automatically.
 - **Fallback:** Lock PhonePeriph in OxygenOS Recents to avoid `o-kill(40)` altogether (zero interruption even for `MediaProjection`).
+
+---
+
+## S8 — Realistic Lifecycle Mode (Quick Settings Tile, Empty Recents, Opt-In Boot, PC Shutdown & 3-Min Auto-Stop)
+- **Hypothesis:** Combining `android:excludeFromRecents="true"`, opt-in `BootReceiver` (`autoStartOnBoot=false` default), a Quick Settings `TileService` (`PhonePeriphTileService`), PC `Bye("pc_shutdown")`, and a `180 s` unreachable timeout achieves 1-tap connect, empty Recents, and zero lingering notifications when the PC is off.
+- **Setup:** OnePlus 11 (`CPH2447`, Android 16 / OxygenOS 16, `targetSdk 36`) <-> Windows 11 PC (`AMT0R`, `PhonePeriph.Agent.exe`).
+- **Observed Real-Device Results:**
+  - **Opt-In Boot Start:** With `Start on phone boot` enabled, `BootReceiver` auto-started `LinkService` after reboot; with it disabled, `LinkService` stayed stopped after reboot.
+  - **Quick Settings Tile Stale State Bug (Fixed):** With `ACTIVE_TILE=true` in `AndroidManifest.xml`, OxygenOS SystemUI logged `Tile.CustomTile.PhonePeriphTileService-->bindServiceWhenListening: false when isActiveTile && isTileReady` and showed a stale active tile after reboot until tapped. Removing `ACTIVE_TILE=true` (standard listening mode) and calling `PhonePeriphTileService.requestUpdate(context)` in `BootReceiver` ensures `onStartListening()` runs cleanly and reflects `Off`.
+  - **Empty Recents:** System logs confirmed `RecentTasksExtImpl: isExcludeFromRecents scenario:0 task:Task{... com.phoneperiph} embedded:false res:true`; card disappears from Recents upon minimizing.
+  - **1-Tap Tile Connect & Background FGS Behavior:** Tapping the tile started `LinkService` (`Background started FGS: Allowed ... reasonCode:SYSTEM_ALLOW_LISTED`), completed `TLSv1.3` + `UDP media path READY` + `pcAudio=Active` in **~1.2 s** (`16:48:31.788` -> `16:48:33.014`). Android 16 logged `Foreground service started from background can not have location/camera/microphone access` (`allowWiu:-1`) for background-started FGS: `pcAudio` works immediately, while `mic` uses the foreground prompt fallback if needed.
+  - **PC Exit Auto-Stop (`Bye("pc_shutdown")`):** Clicking **Exit** in the Windows tray at `16:48:35.826` closed the session by `16:48:35.959` and automatically stopped `LinkService` on the phone.
+  - **3-Minute Unreachable Auto-Stop:** Tile started at `16:49:06.915` with PC offline auto-stopped after `180 s` (`16:52:13`), and Android froze the cached process (`freezing 8859 com.phoneperiph` at `16:53:43`).
+- **Result:** PASS *(all behaviors verified on real OnePlus 11 / OxygenOS 16 + Windows 11; `ACTIVE_TILE` stale-state bug identified and fixed)*.
+
+---
+
+## S9 — Minimum-Click Quick Settings Tile Activation (Mic Pre-Warm + MediaProjection Consent)
+- **Hypothesis:** Launching a transparent `QuickStartActivity` via `TileService.startActivityAndCollapse(PendingIntent)` pre-warms `FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE | FOREGROUND_SERVICE_TYPE_MICROPHONE` while in `TOP` foreground state and immediately chains single-use `MediaProjection` consent without opening `MainActivity` or adding a Recents card, reducing full activation to **1 tap** (`PC Audio + Mic`) or **2 taps** (`PC Audio + Mic + Phone Audio`).
+- **Setup:** OnePlus 11 (`CPH2447`, Android 16 / OxygenOS 16, `targetSdk 36`) <-> Windows 11 PC (`AMT0R`, `PhonePeriph.Agent.exe`), verified via wireless ADB (`cmd statusbar click-tile`, `uiautomator dump`, `dumpsys activity services`, `dumpsys notification`, `dumpsys activity recents`, `logcat`).
+- **Observed Real-Device Results:**
+  - **Scenario 1 — `PC Audio + Mic` via QS Tile (1 tap):**
+    - `QuickStartActivity` launched and finished transparently in `~63 ms` (`17:48:00.442` -> `17:48:00.505`), returning focus to Launcher with `isExcludeFromRecents ... res:true`.
+    - `LinkService` entered `isForeground=true foregroundId=1001 types=0x00000090` (`connectedDevice|microphone`), `MicFeature` reused pre-warmed FGS (`FGS promote(microphone) already active (prewarmed)`), and streamed live non-silent audio (`fps=50`, `rms=-37.1..-46.1 dBFS`, `opus/udp`) alongside active `PcAudioFeature` (`opus/udp`, `depth=120ms`). Zero `ForegroundServiceStartNotAllowedException` or `allowWiu:-1` blocks.
+  - **Scenario 2 — `PC Audio + Mic + Phone Audio` via QS Tile (2 taps):**
+    - Tap 1 (`click-tile`) started `LinkService` (`connectedDevice|microphone`) and opened the system `MediaProjection` consent dialog (`Share your screen with PhonePeriph?`, `Share entire screen` preselected) directly over the current screen without opening `MainActivity`.
+    - Tap 2 (`Share screen`) promoted `LinkService` to `types=0x000000B0` (`connectedDevice|microphone|mediaProjection`) and returned focus to Launcher (`QuickStartActivity` skipped in Recents). All 3 streams ran simultaneously (`Mic` `fps=50 rms=-42.7..-45.2 dBFS`, `PcAudio` `depth=40–60ms`, `PhoneAudio` `fps=50–51`, `RTT p50=10.90 ms`, `UDP drop=0`), with a single active notification (`id=1001`).
+  - **Scenario 3 — `PC Audio` only (1 tap) & Tile Turn-Off (1 tap):**
+    - `PC Audio` only used `DIRECT_BACKGROUND_SERVICE` (`types=0x00000010`, zero Activity) and reached `PcAudio=Active` in `150 ms` (`17:49:05.204` -> `17:49:05.354`). Tile tap stopped `LinkService` cleanly in 1 tap.
+  - **Scenario 4 — `MainActivity` 1-Tap `Phone Audio` Auto-Prompt:**
+    - Toggling `Phone Audio` ON while `MainActivity` was visible (`RESUMED`) automatically launched the system `MediaProjection` consent dialog (`Launching MediaProjection consent dialog (trigger=foreground_auto)`) in `~80 ms` without tapping any secondary banner.
+- **Result:** PASS *(all scenarios verified live on OnePlus 11 / Android 16 via wireless ADB; unit tests `QuickStartPolicyTest` + `:protocol:test` + `:app:testDebugUnitTest` + `:app:assembleDebug` pass)*.

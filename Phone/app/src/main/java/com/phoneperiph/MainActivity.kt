@@ -54,6 +54,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.phoneperiph.feature.FeatureOrchestrator
@@ -152,8 +154,12 @@ private fun MainScreen(
 
     var currentScreen by remember { mutableStateOf(AppScreen.HOME) }
     var mediaProjectionPromptInFlight by remember { mutableStateOf(false) }
+    var autoPromptedConsentForCurrentNeeds by remember { mutableStateOf(false) }
+    var autoRetriedMicForCurrentNeeds by remember { mutableStateOf(false) }
     var showPasteUriDialog by remember { mutableStateOf(false) }
     var pasteUriText by remember { mutableStateOf("") }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val lifecycleState by lifecycleOwner.lifecycle.currentStateFlow.collectAsStateWithLifecycle()
 
     val startQrScan: () -> Unit = {
         val options = GmsBarcodeScannerOptions.Builder()
@@ -243,6 +249,47 @@ private fun MainScreen(
         handleUserAction(action.featureId, action.reason)
     }
 
+    val micNeedsFg = (state.featureStates[MicFeature.ID] as? FeatureState.NeedsUserAction)?.reason ==
+        UserActionReason.START_FROM_FOREGROUND
+    val phoneAudioNeedsConsent =
+        (state.featureStates[PhoneAudioFeature.ID] as? FeatureState.NeedsUserAction)?.reason ==
+            UserActionReason.MEDIA_PROJECTION_CONSENT
+
+    LaunchedEffect(micNeedsFg) {
+        if (!micNeedsFg) {
+            autoRetriedMicForCurrentNeeds = false
+        }
+    }
+
+    LaunchedEffect(phoneAudioNeedsConsent) {
+        if (!phoneAudioNeedsConsent) {
+            autoPromptedConsentForCurrentNeeds = false
+        }
+    }
+
+    LaunchedEffect(
+        lifecycleState,
+        state.serviceStatus.quickStartActive,
+        micNeedsFg,
+        phoneAudioNeedsConsent,
+        mediaProjectionPromptInFlight,
+    ) {
+        if (!lifecycleState.isAtLeast(Lifecycle.State.RESUMED)) return@LaunchedEffect
+        if (state.serviceStatus.quickStartActive) return@LaunchedEffect
+
+        if (micNeedsFg && !autoRetriedMicForCurrentNeeds) {
+            autoRetriedMicForCurrentNeeds = true
+            viewModel.retryFeatureFromForeground(MicFeature.ID)
+        }
+        if (phoneAudioNeedsConsent &&
+            !autoPromptedConsentForCurrentNeeds &&
+            !mediaProjectionPromptInFlight
+        ) {
+            autoPromptedConsentForCurrentNeeds = true
+            launchMediaProjectionConsent("foreground_auto")
+        }
+    }
+
     Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
         when (currentScreen) {
             AppScreen.HOME -> {
@@ -257,6 +304,7 @@ private fun MainScreen(
                     onGrantPermissions = launchPermissionsPrompt,
                     onStartService = viewModel::startService,
                     onStopService = viewModel::stopService,
+                    onAutoStartOnBootChange = viewModel::setAutoStartOnBoot,
                     onSetFeatureEnabled = viewModel::setFeatureEnabled,
                     onToggleMicSource = viewModel::toggleMicAudioSource,
                     onMicGainChange = viewModel::setMicGain,
@@ -379,6 +427,7 @@ private fun MainContent(
     onGrantPermissions: () -> Unit,
     onStartService: () -> Unit,
     onStopService: () -> Unit,
+    onAutoStartOnBootChange: (Boolean) -> Unit,
     onSetFeatureEnabled: (String, Boolean) -> Unit,
     onToggleMicSource: () -> Unit,
     onMicGainChange: (Double) -> Unit,
@@ -786,6 +835,28 @@ private fun MainContent(
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.primary
                 )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Switch(
+                    checked = state.autoStartOnBoot,
+                    onCheckedChange = onAutoStartOnBootChange
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(text = "Start on phone boot", fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                    Text(
+                        text = "Off by default; use Quick Settings tile for 1-tap connect",
+                        fontSize = 10.sp,
+                        lineHeight = 12.sp
+                    )
+                }
             }
 
             Row(

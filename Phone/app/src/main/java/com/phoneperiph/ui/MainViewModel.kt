@@ -58,7 +58,8 @@ data class MainUiState(
     val settings: SettingsDocument = SettingsDocument.default(),
     val permissionSummary: PermissionSummary = PermissionSummary(),
     val localInterfaces: List<LocalNetworkInterface> = emptyList(),
-    val logLines: List<String> = emptyList()
+    val logLines: List<String> = emptyList(),
+    val autoStartOnBoot: Boolean = false
 )
 
 @HiltViewModel
@@ -82,6 +83,7 @@ class MainViewModel @Inject constructor(
     private val pairingMessage = MutableStateFlow<String?>(null)
     private val permissionSummary = MutableStateFlow(readPermissions())
     private val localInterfaces = MutableStateFlow(NetworkInterfaceEnumerator.listUpIpv4Interfaces())
+    private val autoStartOnBootInput = MutableStateFlow(LinkService.isAutoStartOnBootEnabled(appContext))
 
     private var persistJob: Job? = null
 
@@ -96,7 +98,8 @@ class MainViewModel @Inject constructor(
         featureOrchestrator.settings,
         permissionSummary,
         localInterfaces,
-        logBuffer.lines
+        logBuffer.lines,
+        autoStartOnBootInput
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val status = values[4] as LinkServiceStatus
@@ -114,7 +117,8 @@ class MainViewModel @Inject constructor(
             settings = values[7] as SettingsDocument,
             permissionSummary = values[8] as PermissionSummary,
             localInterfaces = status.localInterfaces.ifEmpty { fallbackIfaces },
-            logLines = values[10] as List<String>
+            logLines = values[10] as List<String>,
+            autoStartOnBoot = values[11] as Boolean
         )
     }.stateIn(
         scope = viewModelScope,
@@ -122,7 +126,8 @@ class MainViewModel @Inject constructor(
         initialValue = MainUiState(
             permissionSummary = permissionSummary.value,
             localInterfaces = localInterfaces.value,
-            logLines = logBuffer.lines.value
+            logLines = logBuffer.lines.value,
+            autoStartOnBoot = autoStartOnBootInput.value
         )
     )
 
@@ -130,6 +135,11 @@ class MainViewModel @Inject constructor(
         viewModelScope.launch {
             featureOrchestrator.initialize()
             val saved = repository.getDefaultDevice()
+            val cfg = repository.getLocalAppConfig()
+            LinkService.savePairedFlag(
+                appContext,
+                !saved?.secret.isNullOrBlank() && cfg.pinnedCertFingerprint.isNotBlank()
+            )
             if (saved != null) {
                 hostInput.value = saved.lastEndpoint.orEmpty()
                 secretInput.value = saved.secret
@@ -167,6 +177,7 @@ class MainViewModel @Inject constructor(
         viewModelScope.launch {
             persistJob?.cancel()
             repository.savePairingPayload(payload)
+            LinkService.savePairedFlag(appContext, true)
             hostInput.value = payload.host
             secretInput.value = payload.secretBase64
             pairingMessage.value = "Paired with ${payload.deviceName} (pin=${payload.normalizedFingerprint.take(12)})"
@@ -200,6 +211,7 @@ class MainViewModel @Inject constructor(
         viewModelScope.launch {
             persistJob?.cancel()
             repository.clearPairing()
+            LinkService.savePairedFlag(appContext, false)
             hostInput.value = ""
             secretInput.value = ""
             pairingMessage.value = "Pairing cleared"
@@ -241,11 +253,13 @@ class MainViewModel @Inject constructor(
         viewModelScope.launch {
             persistJob?.cancel()
             repository.saveHostAndSecret(hostInput.value.trim(), secretInput.value)
-            logBuffer.i(TAG, "User tapped Start service")
+            val prewarmMic = featureOrchestrator.settings.value.micEnabled &&
+                readPermissions().recordAudioGranted
+            logBuffer.i(TAG, "User tapped Start service (prewarmMic=$prewarmMic)")
             try {
                 ContextCompat.startForegroundService(
                     appContext,
-                    LinkService.createStartIntent(appContext, reason = "user")
+                    LinkService.createStartIntent(appContext, reason = "user", prewarmMic = prewarmMic)
                 )
             } catch (t: Throwable) {
                 logBuffer.e(TAG, "Failed to start LinkService", t)
@@ -257,6 +271,15 @@ class MainViewModel @Inject constructor(
         logBuffer.i(TAG, "User tapped Stop service")
         LinkService.markExplicitStop(appContext)
         appContext.stopService(LinkService.createStopIntent(appContext))
+    }
+
+    fun setAutoStartOnBoot(enabled: Boolean) {
+        autoStartOnBootInput.value = enabled
+        LinkService.setAutoStartOnBootEnabled(appContext, enabled)
+        logBuffer.i(TAG, "Start on phone boot -> $enabled")
+        viewModelScope.launch {
+            repository.setAutoStartOnBoot(enabled)
+        }
     }
 
     fun setFeatureEnabled(featureId: String, enabled: Boolean) {

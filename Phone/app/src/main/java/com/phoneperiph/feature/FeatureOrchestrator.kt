@@ -1,5 +1,6 @@
 package com.phoneperiph.feature
 
+import android.content.Context
 import com.phoneperiph.data.LinkConfigRepository
 import com.phoneperiph.data.LogBuffer
 import com.phoneperiph.data.SettingsStore
@@ -11,7 +12,9 @@ import com.phoneperiph.protocol.SettingsDocument
 import com.phoneperiph.protocol.SettingsDocumentBuilder
 import com.phoneperiph.protocol.SettingsMergeDecision
 import com.phoneperiph.protocol.SettingsSync
+import com.phoneperiph.service.LinkService
 import com.phoneperiph.session.Session
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -39,9 +42,11 @@ class FeatureOrchestrator internal constructor(
     private val deviceIdProvider: suspend () -> String,
     private val logBuffer: LogBuffer,
     eagerInit: Boolean = true,
+    private val onSettingsMirrored: (SettingsDocument) -> Unit = {},
 ) {
     @Inject
     constructor(
+        @ApplicationContext context: Context,
         featureRegistry: FeatureRegistry,
         settingsStore: SettingsStore,
         repository: LinkConfigRepository,
@@ -52,6 +57,13 @@ class FeatureOrchestrator internal constructor(
         deviceIdProvider = { repository.getOrCreateDeviceId() },
         logBuffer = logBuffer,
         eagerInit = true,
+        onSettingsMirrored = { doc ->
+            LinkService.saveQuickStartFeatureFlags(
+                context = context,
+                micEnabled = doc.micEnabled,
+                phoneAudioEnabled = doc.phoneAudioEnabled,
+            )
+        },
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -103,6 +115,7 @@ class FeatureOrchestrator internal constructor(
             val updated = _settings.value.localEdit(localDeviceId, transform)
             settingsStore.saveSharedSettings(updated)
             _settings.value = updated
+            onSettingsMirrored(updated)
             logBuffer.i(TAG, "Local settings updated: v=${updated.version} by=${updated.updatedBy}")
             activeSession?.let { session ->
                 sendControl(session, updated.toControlMessage())
@@ -291,6 +304,7 @@ class FeatureOrchestrator internal constructor(
         localDeviceId = deviceIdProvider().ifBlank { "phone-unknown" }
         val loaded = settingsStore.getSharedSettings()
         _settings.value = loaded
+        onSettingsMirrored(loaded)
         applyNonLifecycleSettings(loaded)
         initialized = true
         logBuffer.i(
@@ -345,6 +359,7 @@ class FeatureOrchestrator internal constructor(
                 SettingsMergeDecision.ADOPT_REMOTE -> {
                     settingsStore.saveSharedSettings(result.winning)
                     _settings.value = result.winning
+                    onSettingsMirrored(result.winning)
                     logBuffer.i(
                         TAG,
                         "Adopted remote Settings v=${result.winning.version} updatedBy=${result.winning.updatedBy}"

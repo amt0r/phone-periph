@@ -1,5 +1,6 @@
 package com.phoneperiph.service
 
+import android.Manifest
 import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
@@ -10,6 +11,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.LinkProperties
@@ -22,6 +24,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -65,6 +68,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -109,6 +115,7 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
     private var serverSocket: ServerSocket? = null
     private var started = false
     private var destroyed = false
+    @Volatile private var autoStopRequested = false
     private var startedAtMs = 0L
     @Volatile private var microphoneFgsActive = false
     @Volatile private var mediaProjectionFgsActive = false
@@ -140,6 +147,13 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
     private val latestUsbWakeLock = Any()
     @Volatile private var latestUsbWakeEndpoint: DiscoveredPcEndpoint? = null
     @Volatile private var latestUsbWakeTimestampMs: Long = 0L
+    @Volatile private var pcBusyBackoffActive: Boolean = false
+
+    private sealed interface DialAttemptResult {
+        data class Connected(val session: ProtocolSession, val transport: TlsTcpTransport) : DialAttemptResult
+        data class Busy(val activePeerName: String?, val rawReason: String) : DialAttemptResult
+        data object Failed : DialAttemptResult
+    }
 
     private val lockGuard = Any()
     private var wifiLock: WifiManager.WifiLock? = null
@@ -151,7 +165,7 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
     private val networkTransports = ConcurrentHashMap<Network, String>()
     private val networkInterfaces = ConcurrentHashMap<Network, String>()
     private val networkIpv4s = ConcurrentHashMap<Network, List<String>>()
-    private val postedActionReasons = ConcurrentHashMap<String, UserActionReason>()
+    @Volatile private var lastConsolidatedActionKey: String? = null
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -292,8 +306,10 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
         }
 
         setServiceDesired(this, true)
+        autoStopRequested = false
         val reason = intent?.getStringExtra(EXTRA_START_REASON) ?: "manual"
-        val startedForeground = enterForegroundBaseType(reason)
+        val prewarmMic = intent?.getBooleanExtra(EXTRA_PREWARM_MICROPHONE, false) == true
+        val startedForeground = enterForegroundForStart(reason, prewarmMic)
         if (!startedForeground) {
             stopSelf()
             return START_NOT_STICKY
@@ -304,8 +320,10 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
             startedAtMs = System.currentTimeMillis()
             startRuntime(reason)
         } else {
-            logBuffer.i(TAG, "LinkService already running (reason=$reason)")
+            logBuffer.i(TAG, "LinkService already running (reason=$reason, fgs=${currentFgsLabel()})")
         }
+        statusHolder.update { it.copy(fgsType = currentFgsLabel()) }
+        statusHolder.bumpFgsAck()
 
         when (action) {
             ACTION_START_MIC -> {
@@ -338,8 +356,14 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
                 logBuffer.i(TAG, "Received ACTION_MEDIA_PROJECTION_CONSENT resultCode=$resultCode hasData=${data != null}")
                 if (resultCode == Activity.RESULT_OK && data != null) {
                     serviceScope.launch {
-                        phoneAudioFeature.onMediaProjectionConsentResult(resultCode, data, reason)
+                        try {
+                            phoneAudioFeature.onMediaProjectionConsentResult(resultCode, data, reason)
+                        } finally {
+                            statusHolder.bumpMediaProjectionAck()
+                        }
                     }
+                } else {
+                    statusHolder.bumpMediaProjectionAck()
                 }
             }
             ACTION_STOP_PHONE_AUDIO -> {
@@ -386,6 +410,15 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
         destroyed = true
         mainHandler.removeCallbacks(autoRecoverRunnable)
         logBuffer.i(TAG, "LinkService destroying")
+        runCatching {
+            val nm = getSystemService(NotificationManager::class.java)
+            if (nm != null) {
+                for (offset in 1..9) {
+                    nm.cancel(ACTION_NOTIF_BASE_ID + offset)
+                }
+            }
+            lastConsolidatedActionKey = null
+        }
         micForegroundController.detach(this)
         mediaProjectionForegroundController.detach(this)
         microphoneFgsActive = false
@@ -448,7 +481,29 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
             )
         }
         started = false
+        PhonePeriphTileService.requestUpdate(this)
         super.onDestroy()
+    }
+
+    private fun stopSelfCleanly(reason: String) {
+        if (destroyed || autoStopRequested) return
+        autoStopRequested = true
+        logBuffer.i(TAG, "Auto-stopping LinkService ($reason)")
+        markExplicitStop(this)
+        mainHandler.post {
+            if (!destroyed) {
+                stopForegroundCompat()
+                stopSelf()
+            }
+        }
+    }
+
+    private fun updateServiceNotification(contentText: String) {
+        if (destroyed || autoStopRequested) return
+        runCatching {
+            val nm = getSystemService(NotificationManager::class.java) ?: return
+            nm.notify(NOTIFICATION_ID, buildNotification(contentText))
+        }
     }
 
     private fun currentFgsType(): Int {
@@ -467,6 +522,23 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
         if (microphoneFgsActive) add("microphone")
         if (mediaProjectionFgsActive) add("mediaProjection")
     }.joinToString("|")
+
+    private fun hasRecordAudioPermission(): Boolean =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+
+    private fun enterForegroundForStart(reason: String, prewarmMic: Boolean): Boolean {
+        if (prewarmMic && !microphoneFgsActive && hasRecordAudioPermission()) {
+            microphoneFgsActive = true
+            if (enterForegroundBaseType("${reason}_prewarm_mic")) {
+                return true
+            }
+            microphoneFgsActive = false
+            logBuffer.w(TAG, "Pre-warmed microphone FGS failed on start (reason=$reason); falling back to connectedDevice")
+            return enterForegroundBaseType("${reason}_fallback_base")
+        }
+        return enterForegroundBaseType(reason)
+    }
 
     private fun enterForegroundBaseType(reason: String): Boolean {
         val fgsType = currentFgsType()
@@ -489,6 +561,16 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
 
     override fun promoteToMicrophone(reason: String): Result<Unit> {
         val interactive = isScreenInteractive()
+        if (microphoneFgsActive) {
+            val label = currentFgsLabel()
+            updateServiceNotification("Mic active ($reason) • FGS: $label")
+            statusHolder.update { it.copy(fgsType = label) }
+            logBuffer.i(
+                TAG,
+                "FGS promote(microphone) already active (prewarmed) path=$reason type=$label interactive=$interactive"
+            )
+            return Result.success(Unit)
+        }
         microphoneFgsActive = true
         val fgsType = currentFgsType()
         val label = currentFgsLabel()
@@ -513,9 +595,6 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
                 "FGS promote(microphone) FAILED path=$reason interactive=$interactive: ${t::class.java.name}: ${t.message}",
                 t
             )
-            if (reason == "notification_bg") {
-                launchTrampolineFallback(reason)
-            }
             Result.failure(t)
         }
     }
@@ -542,6 +621,16 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
 
     override fun promoteToMediaProjection(reason: String): Result<Unit> {
         val interactive = isScreenInteractive()
+        if (mediaProjectionFgsActive) {
+            val label = currentFgsLabel()
+            updateServiceNotification("Phone Audio active ($reason) • FGS: $label")
+            statusHolder.update { it.copy(fgsType = label) }
+            logBuffer.i(
+                TAG,
+                "FGS promote(mediaProjection) already active path=$reason type=$label interactive=$interactive"
+            )
+            return Result.success(Unit)
+        }
         mediaProjectionFgsActive = true
         val fgsType = currentFgsType()
         val label = currentFgsLabel()
@@ -590,29 +679,13 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
         }
     }
 
-    private fun launchTrampolineFallback(reason: String) {
-        val trampolineIntent = Intent(this, MicTrampolineActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION
-            putExtra(EXTRA_START_REASON, "${reason}_trampoline_fallback")
-        }
-        runCatching {
-            startActivity(trampolineIntent)
-            logBuffer.i(TAG, "Launched MicTrampolineActivity fallback for reason=$reason")
-        }.onFailure { t ->
-            logBuffer.w(
-                TAG,
-                "Direct startActivity(MicTrampolineActivity) blocked (${t::class.java.simpleName}: ${t.message}); use 'Mic Tramp' notification action"
-            )
-        }
-    }
-
     private fun startRuntime(reason: String) {
         val ifaces = NetworkInterfaceEnumerator.listUpIpv4Interfaces()
         statusHolder.update {
             it.copy(
                 running = true,
                 startReason = reason,
-                fgsType = "connectedDevice",
+                fgsType = currentFgsLabel(),
                 listeningPort = null,
                 sessionState = SessionState.Idle,
                 localInterfaces = ifaces,
@@ -628,6 +701,7 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
 
         registerNetworkMonitors()
         startReverseDiscoveryAndConnector()
+        PhonePeriphTileService.requestUpdate(this)
 
         serviceScope.launch {
             val deviceId = repository.getOrCreateDeviceId()
@@ -644,9 +718,31 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
         }
 
         serviceScope.launch {
-            featureOrchestrator.localStates.collect { states ->
+            combine(
+                featureOrchestrator.localStates,
+                featureOrchestrator.settings,
+                featureOrchestrator.isConnected,
+                statusHolder.status.map { it.quickStartActive }.distinctUntilChanged(),
+            ) { states, settings, connected, quickStartActive ->
+                Triple(states, settings, connected to quickStartActive)
+            }.collect { (states, settings, flags) ->
+                val (connected, quickStartActive) = flags
                 syncLocksWithActiveFeatures()
-                syncNeedsUserActionNotifications(states)
+                syncNeedsUserActionNotifications(states, quickStartActive)
+                if (connected && !quickStartActive) {
+                    if (!settings.micEnabled &&
+                        states[MicFeature.ID] == FeatureState.Off &&
+                        microphoneFgsActive
+                    ) {
+                        demoteFromMicrophone("mic_disabled_in_settings")
+                    }
+                    if (!settings.phoneAudioEnabled &&
+                        states[PhoneAudioFeature.ID] == FeatureState.Off &&
+                        (mediaProjectionFgsActive || phoneAudioFeature.hasActiveProjection())
+                    ) {
+                        phoneAudioFeature.stop()
+                    }
+                }
             }
         }
 
@@ -688,7 +784,9 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
                 if (changed) {
                     logBuffer.i(TAG, "USB wake beacon verified: PC at ${ep.host}:${ep.port}")
                 }
-                reconnectSignal.trySend(Unit)
+                if (changed || !pcBusyBackoffActive) {
+                    reconnectSignal.trySend(Unit)
+                }
             }
         }
 
@@ -710,13 +808,19 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
     private suspend fun runReverseConnectorLoop() {
         var backoffMs = 1_000L
         val maxBackoffMs = 5_000L
+        var lastBusyLabel: String? = null
+        var disconnectedSinceElapsedMs: Long? = SystemClock.elapsedRealtime()
 
-        while (serviceScope.isActive) {
+        while (serviceScope.isActive && !autoStopRequested) {
             val cfg = repository.getLocalAppConfig()
             val secretStr = repository.getDefaultDevice()?.secret.orEmpty().trim()
             val pinnedFp = cfg.pinnedCertFingerprint.trim()
+            savePairedFlag(this@LinkService, secretStr.isNotEmpty() && pinnedFp.isNotEmpty())
 
             if (secretStr.isEmpty() || pinnedFp.isEmpty()) {
+                disconnectedSinceElapsedMs = null
+                pcBusyBackoffActive = false
+                lastBusyLabel = null
                 if (cfg.allowLegacyPlaintext && listenerJob?.isActive != true) {
                     statusHolder.update {
                         it.copy(
@@ -739,6 +843,10 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
                 continue
             }
 
+            if (disconnectedSinceElapsedMs == null) {
+                disconnectedSinceElapsedMs = SystemClock.elapsedRealtime()
+            }
+
             // Paired mode: stop legacy plaintext listener if it was running.
             if (listenerJob?.isActive == true) {
                 listenerJob?.cancel()
@@ -748,52 +856,138 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
 
             val secretBytes = runCatching { AuthHelper.decodeSecretBase64(secretStr) }.getOrNull()
             if (secretBytes == null) {
+                pcBusyBackoffActive = false
+                lastBusyLabel = null
                 statusHolder.update { it.copy(connectionMode = "Invalid secret") }
                 withTimeoutOrNull(3_000L) { reconnectSignal.receive() }
                 continue
             }
 
-            statusHolder.update {
-                it.copy(
-                    listeningPort = null,
-                    connectionMode = "Reverse TLS",
-                    pinnedFingerprintShort = pinnedFp.take(12)
-                )
+            if (!pcBusyBackoffActive) {
+                statusHolder.update {
+                    it.copy(
+                        listeningPort = null,
+                        connectionMode = "Reverse TLS",
+                        pinnedFingerprintShort = pinnedFp.take(12)
+                    )
+                }
             }
 
             val candidates = buildReverseCandidates(cfg)
             if (candidates.isEmpty()) {
+                if (LinkServiceRecoveryPolicy.hasExceededDisconnectedTimeout(
+                        disconnectedSinceElapsedMs,
+                        SystemClock.elapsedRealtime()
+                    )
+                ) {
+                    logBuffer.i(
+                        TAG,
+                        "PC unreachable for ${LinkServiceRecoveryPolicy.DEFAULT_DISCONNECTED_AUTO_STOP_MS / 1000}s; auto-stopping LinkService"
+                    )
+                    stopSelfCleanly("pc_unreachable_timeout")
+                    return
+                }
                 withTimeoutOrNull(backoffMs) { reconnectSignal.receive() }
                 backoffMs = minOf(maxBackoffMs, backoffMs * 2)
                 continue
             }
 
             var connectedOk = false
+            var busyHit = false
             for (candidate in candidates) {
-                if (!serviceScope.isActive) break
-                val attempt = tryDialPinnedTls(candidate, pinnedFp, secretBytes)
-                if (attempt != null) {
-                    val (session, transport) = attempt
-                    backoffMs = 1_000L
-                    connectedOk = true
-                    val closedDeferred = activateSession(
-                        candidateSession = session,
-                        transport = transport,
-                        remoteIp = candidate.host,
-                        priority = candidate.priority,
-                        isUsbOverride = candidate.source == "usb-wake",
-                        labelPrefix = candidate.source
-                    )
-                    repository.saveLastSuccessfulPcHost(candidate.host)
-                    monitorConnectedReverseSession(session, closedDeferred, pinnedFp, secretBytes)
-                    break
+                if (!serviceScope.isActive || autoStopRequested) break
+                when (val attempt = tryDialPinnedTls(candidate, pinnedFp, secretBytes)) {
+                    is DialAttemptResult.Connected -> {
+                        val (session, transport) = attempt
+                        disconnectedSinceElapsedMs = null
+                        pcBusyBackoffActive = false
+                        lastBusyLabel = null
+                        backoffMs = 1_000L
+                        connectedOk = true
+                        statusHolder.update {
+                            it.copy(
+                                listeningPort = null,
+                                connectionMode = "Reverse TLS",
+                                pinnedFingerprintShort = pinnedFp.take(12)
+                            )
+                        }
+                        val closedDeferred = activateSession(
+                            candidateSession = session,
+                            transport = transport,
+                            remoteIp = candidate.host,
+                            priority = candidate.priority,
+                            isUsbOverride = candidate.source == "usb-wake",
+                            labelPrefix = candidate.source
+                        )
+                        repository.saveLastSuccessfulPcHost(candidate.host)
+                        monitorConnectedReverseSession(session, closedDeferred, pinnedFp, secretBytes)
+
+                        val closedReason = (session.state.value as? SessionState.Closed)?.reason.orEmpty()
+                        if (LinkServiceRecoveryPolicy.shouldAutoStopOnSessionClose(closedReason)) {
+                            logBuffer.i(TAG, "PC shut down ($closedReason); auto-stopping LinkService")
+                            stopSelfCleanly("pc_shutdown")
+                            return
+                        }
+
+                        disconnectedSinceElapsedMs = SystemClock.elapsedRealtime()
+                        if (closedReason.contains(ProtocolConstants.BYE_REASON_SWITCHED_TO_OTHER_DEVICE)) {
+                            logBuffer.i(TAG, "PC switched to another device; pausing reconnect for ${BUSY_RETRY_INTERVAL_MS / 1000}s")
+                            withTimeoutOrNull(BUSY_RETRY_INTERVAL_MS) { reconnectSignal.receive() }
+                        }
+                        break
+                    }
+                    is DialAttemptResult.Busy -> {
+                        pcBusyBackoffActive = true
+                        busyHit = true
+                        backoffMs = BUSY_RETRY_INTERVAL_MS
+                        val busyLabel = if (!attempt.activePeerName.isNullOrBlank()) {
+                            "PC busy (${attempt.activePeerName})"
+                        } else {
+                            "PC busy"
+                        }
+                        statusHolder.update {
+                            it.copy(
+                                listeningPort = null,
+                                connectionMode = busyLabel,
+                                pinnedFingerprintShort = pinnedFp.take(12),
+                                sessionState = SessionState.Closed(attempt.rawReason)
+                            )
+                        }
+                        if (busyLabel != lastBusyLabel) {
+                            lastBusyLabel = busyLabel
+                            logBuffer.i(TAG, "$busyLabel; standing by (retry every ${BUSY_RETRY_INTERVAL_MS / 1000}s)")
+                            updateServiceNotification("$busyLabel • Standby")
+                        }
+                        break
+                    }
+                    DialAttemptResult.Failed -> Unit
                 }
             }
 
-            if (!serviceScope.isActive) break
+            if (!serviceScope.isActive || autoStopRequested) break
             if (!connectedOk) {
-                withTimeoutOrNull(backoffMs) { reconnectSignal.receive() }
-                backoffMs = minOf(maxBackoffMs, backoffMs * 2)
+                if (!busyHit && pcBusyBackoffActive) {
+                    pcBusyBackoffActive = false
+                    lastBusyLabel = null
+                    statusHolder.update { it.copy(connectionMode = "Reverse TLS") }
+                }
+                if (!busyHit && LinkServiceRecoveryPolicy.hasExceededDisconnectedTimeout(
+                        disconnectedSinceElapsedMs,
+                        SystemClock.elapsedRealtime()
+                    )
+                ) {
+                    logBuffer.i(
+                        TAG,
+                        "PC unreachable for ${LinkServiceRecoveryPolicy.DEFAULT_DISCONNECTED_AUTO_STOP_MS / 1000}s; auto-stopping LinkService"
+                    )
+                    stopSelfCleanly("pc_unreachable_timeout")
+                    return
+                }
+                val waitMs = if (busyHit) BUSY_RETRY_INTERVAL_MS else backoffMs
+                withTimeoutOrNull(waitMs) { reconnectSignal.receive() }
+                if (!busyHit) {
+                    backoffMs = minOf(maxBackoffMs, backoffMs * 2)
+                }
             }
         }
     }
@@ -825,7 +1019,7 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
                 if (usbEp != null) {
                     logBuffer.i(TAG, "USB wake detected while on priority=$activeSessionPriority; dialing ${usbEp.host}:${usbEp.port} for seamless TLS handover")
                     val migrated = tryDialPinnedTls(usbEp, pinnedFp, secretBytes)
-                    if (migrated != null) {
+                    if (migrated is DialAttemptResult.Connected) {
                         val (newSession, newTransport) = migrated
                         val nextClosed = activateSession(
                             candidateSession = newSession,
@@ -898,7 +1092,7 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
         candidate: DiscoveredPcEndpoint,
         pinnedFp: String,
         secretBytes: ByteArray,
-    ): Pair<ProtocolSession, TlsTcpTransport>? {
+    ): DialAttemptResult {
         val transport = TlsTcpTransport(expectedFingerprintHex = pinnedFp)
         var session: ProtocolSession? = null
         return try {
@@ -922,16 +1116,24 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
                 parentScope = serviceScope
             )
             if (!session.startAndAuthenticate()) {
+                val failReason = session.peerAuthFailReason
                 runCatching { session.close("auth_failed") }
-                null
+                if (ProtocolConstants.isBusyAuthFailReason(failReason)) {
+                    DialAttemptResult.Busy(
+                        activePeerName = ProtocolConstants.extractBusyPeerName(failReason),
+                        rawReason = failReason!!
+                    )
+                } else {
+                    DialAttemptResult.Failed
+                }
             } else {
-                session to transport
+                DialAttemptResult.Connected(session, transport)
             }
         } catch (t: Throwable) {
             logBuffer.d(TAG, "Reverse TLS dial ${candidate.host}:${candidate.port} (${candidate.source}) failed: ${t.message}")
             runCatching { session?.close("dial_failed") }
             runCatching { transport.close() }
-            null
+            DialAttemptResult.Failed
         }
     }
 
@@ -1003,6 +1205,14 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
                 if (blocked) {
                     logBuffer.w(TAG, "IP $remoteIp rate-limited after repeated auth failures ($reason)")
                 }
+            },
+            peerAdmissionValidator = { peerDeviceId, _ ->
+                val current = activeSession?.state?.value as? SessionState.Authenticated
+                if (current != null && current.peerDeviceId.isNotEmpty() && current.peerDeviceId != peerDeviceId) {
+                    ProtocolConstants.formatBusyAuthFailReason(current.peerName)
+                } else {
+                    null
+                }
             }
         )
 
@@ -1051,85 +1261,105 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
         )
 
         val closedDeferred = CompletableDeferred<Unit>()
+        var rejectedByBusyName: String? = null
         sessionMutex.withLock {
             val oldSession = activeSession
-            val oldLogId = activeSessionLogId
-            val oldClosedDeferred = activeSessionClosedSignal
-            activeSessionMonitorJob?.cancel()
+            val oldAuth = oldSession?.state?.value as? SessionState.Authenticated
+            val newAuth = candidateSession.state.value as? SessionState.Authenticated
+            if (labelPrefix == "legacy" &&
+                oldAuth != null &&
+                newAuth != null &&
+                oldAuth.peerDeviceId.isNotEmpty() &&
+                oldAuth.peerDeviceId != newAuth.peerDeviceId
+            ) {
+                rejectedByBusyName = oldAuth.peerName.ifBlank { "another device" }
+            } else {
+                val oldLogId = activeSessionLogId
+                val oldClosedDeferred = activeSessionClosedSignal
+                activeSessionMonitorJob?.cancel()
 
-            activeSession = candidateSession
-            activeSessionPriority = priority
-            activeSessionIsUsb = isUsb
-            activeSessionClosedSignal = closedDeferred
-            activeSessionLogId = runCatching {
-                repository.recordServiceSessionStart(transport = transportLabel)
-            }.onFailure {
-                logBuffer.e(TAG, "Failed inserting SessionLog", it)
-            }.getOrNull()
+                activeSession = candidateSession
+                activeSessionPriority = priority
+                activeSessionIsUsb = isUsb
+                activeSessionClosedSignal = closedDeferred
+                activeSessionLogId = runCatching {
+                    repository.recordServiceSessionStart(transport = transportLabel)
+                }.onFailure {
+                    logBuffer.e(TAG, "Failed inserting SessionLog", it)
+                }.getOrNull()
 
-            statusHolder.update {
-                it.copy(
-                    sessionState = candidateSession.state.value,
-                    peerEndpoint = remoteIp,
-                    activeTransport = activeTransportDisplay,
-                    tlsProtocol = transport.tlsProtocol,
-                    udpActive = candidateSession.isUdpActive,
-                    rttStats = candidateSession.rttStats.value
-                )
-            }
-
-            // Re-attach features to the new session before closing the old session so active
-            // audio streams and MediaProjection consent migrate seamlessly without stopping.
-            runCatching {
-                if (oldSession != null) {
-                    featureOrchestrator.onSessionMigrated(candidateSession)
-                } else {
-                    featureOrchestrator.onSessionAuthenticated(candidateSession)
+                statusHolder.update {
+                    it.copy(
+                        sessionState = candidateSession.state.value,
+                        peerEndpoint = remoteIp,
+                        activeTransport = activeTransportDisplay,
+                        tlsProtocol = transport.tlsProtocol,
+                        udpActive = candidateSession.isUdpActive,
+                        rttStats = candidateSession.rttStats.value
+                    )
                 }
-            }.onFailure { logBuffer.e(TAG, "Failed orchestrating features on new session", it) }
-            syncLocksWithActiveFeatures()
+                val peerDisplayName = newAuth?.peerName?.ifBlank { "PC" } ?: "PC"
+                updateServiceNotification("Connected to $peerDisplayName ($transportLabel)")
+                PhonePeriphTileService.requestUpdate(this@LinkService)
 
-            if (oldSession != null) {
-                logBuffer.i(
-                    TAG,
-                    "Seamless handover: closing old session ${oldSession.sessionId} after attaching ${candidateSession.sessionId}"
-                )
-                val byeReason = if (isUsb) "migrated_to_usb" else "replaced_by_new_session"
-                runCatching { oldSession.sendByeAndClose(byeReason) }
-                oldClosedDeferred?.complete(Unit)
-                if (oldLogId != null) {
-                    runCatching {
-                        repository.recordServiceSessionEnd(oldLogId, oldSession.rttStats.value.avgMs)
+                // Re-attach features to the new session before closing the old session so active
+                // audio streams and MediaProjection consent migrate seamlessly without stopping.
+                runCatching {
+                    if (oldSession != null) {
+                        featureOrchestrator.onSessionMigrated(candidateSession)
+                    } else {
+                        featureOrchestrator.onSessionAuthenticated(candidateSession)
+                    }
+                }.onFailure { logBuffer.e(TAG, "Failed orchestrating features on new session", it) }
+                syncLocksWithActiveFeatures()
+
+                if (oldSession != null) {
+                    logBuffer.i(
+                        TAG,
+                        "Seamless handover: closing old session ${oldSession.sessionId} after attaching ${candidateSession.sessionId}"
+                    )
+                    val byeReason = if (isUsb) "migrated_to_usb" else "replaced_by_new_session"
+                    runCatching { oldSession.sendByeAndClose(byeReason) }
+                    oldClosedDeferred?.complete(Unit)
+                    if (oldLogId != null) {
+                        runCatching {
+                            repository.recordServiceSessionEnd(oldLogId, oldSession.rttStats.value.avgMs)
+                        }
                     }
                 }
-            }
 
-            activeSessionMonitorJob = serviceScope.launch {
-                launch {
-                    candidateSession.rttStats.collect { stats ->
+                activeSessionMonitorJob = serviceScope.launch {
+                    launch {
+                        candidateSession.rttStats.collect { stats ->
+                            statusHolder.update { st ->
+                                if (activeSession === candidateSession) {
+                                    st.copy(rttStats = stats, udpActive = candidateSession.isUdpActive)
+                                } else {
+                                    st
+                                }
+                            }
+                        }
+                    }
+                    candidateSession.state.collect { sessState ->
                         statusHolder.update { st ->
                             if (activeSession === candidateSession) {
-                                st.copy(rttStats = stats, udpActive = candidateSession.isUdpActive)
+                                st.copy(sessionState = sessState, udpActive = candidateSession.isUdpActive)
                             } else {
                                 st
                             }
                         }
-                    }
-                }
-                candidateSession.state.collect { sessState ->
-                    statusHolder.update { st ->
-                        if (activeSession === candidateSession) {
-                            st.copy(sessionState = sessState, udpActive = candidateSession.isUdpActive)
-                        } else {
-                            st
+                        if (sessState is SessionState.Closed) {
+                            closedDeferred.complete(Unit)
+                            onSessionClosed(candidateSession)
                         }
-                    }
-                    if (sessState is SessionState.Closed) {
-                        closedDeferred.complete(Unit)
-                        onSessionClosed(candidateSession)
                     }
                 }
             }
+        }
+        if (rejectedByBusyName != null) {
+            logBuffer.i(TAG, "Rejecting inbound legacy session ${candidateSession.sessionId}; busy with $rejectedByBusyName")
+            runCatching { candidateSession.sendByeAndClose(ProtocolConstants.formatBusyAuthFailReason(rejectedByBusyName)) }
+            closedDeferred.complete(Unit)
         }
         return closedDeferred
     }
@@ -1162,6 +1392,13 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
                     tlsProtocol = null,
                     udpActive = false
                 )
+            }
+            val closedReason = (closedSession.state.value as? SessionState.Closed)?.reason
+            if (LinkServiceRecoveryPolicy.shouldAutoStopOnSessionClose(closedReason)) {
+                stopSelfCleanly("pc_shutdown")
+            } else {
+                updateServiceNotification("Reconnecting to PC...")
+                PhonePeriphTileService.requestUpdate(this@LinkService)
             }
         }
     }
@@ -1387,105 +1624,53 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
         }
     }
 
-    private fun syncNeedsUserActionNotifications(states: Map<String, FeatureState>) {
+    private fun syncNeedsUserActionNotifications(
+        states: Map<String, FeatureState>,
+        quickStartActive: Boolean = statusHolder.status.value.quickStartActive,
+    ) {
         val nm = getSystemService(NotificationManager::class.java) ?: return
-        for (featureId in FeatureOrchestrator.MANAGED_FEATURES) {
-            val notifId = userActionNotificationId(featureId)
-            val state = states[featureId]
-            if (state is FeatureState.NeedsUserAction) {
-                val prev = postedActionReasons.put(featureId, state.reason)
-                if (prev != state.reason) {
-                    nm.notify(notifId, buildNeedsUserActionNotification(featureId, state))
-                    logBuffer.i(TAG, "Raised high-priority notification for $featureId NeedsUserAction(${state.reason})")
-                }
-            } else {
-                if (postedActionReasons.remove(featureId) != null) {
-                    nm.cancel(notifId)
-                }
+        val consolidated = QuickStartPolicy.consolidateNeedsUserActions(states, quickStartActive)
+        if (consolidated == null) {
+            if (lastConsolidatedActionKey != null) {
+                lastConsolidatedActionKey = null
+                nm.cancel(CONSOLIDATED_ACTION_NOTIF_ID)
             }
+            return
+        }
+
+        val key = "${consolidated.needPermission}|${consolidated.needMicForeground}|" +
+            "${consolidated.needMediaProjection}|${consolidated.targetFeatureIds.joinToString(",")}"
+        if (lastConsolidatedActionKey != key) {
+            lastConsolidatedActionKey = key
+            nm.notify(CONSOLIDATED_ACTION_NOTIF_ID, buildConsolidatedActionNotification(consolidated))
+            logBuffer.i(TAG, "Raised consolidated NeedsUserAction notification: $key")
         }
     }
 
-    private fun buildNeedsUserActionNotification(featureId: String, state: FeatureState.NeedsUserAction): Notification {
-        val featureLabel = when (featureId) {
-            MicFeature.ID -> "Microphone"
-            PcAudioFeature.ID -> "PC Audio"
-            PhoneAudioFeature.ID -> "Phone Audio"
-            else -> featureId
-        }
-        val (actionTitle, message, actionIntent) = when (state.reason) {
-            UserActionReason.PERMISSION -> Triple(
-                userActionButtonLabel(UserActionReason.PERMISSION),
-                "$featureLabel requires microphone permission to start.",
-                PendingIntent.getActivity(
-                    this,
-                    200 + userActionNotificationId(featureId),
-                    Intent(this, MainActivity::class.java).apply {
-                        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                        putExtra(EXTRA_USER_ACTION_FEATURE, featureId)
-                        putExtra(EXTRA_USER_ACTION_REASON, UserActionReason.PERMISSION.name)
-                    },
-                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-                )
-            )
-            UserActionReason.MEDIA_PROJECTION_CONSENT -> Triple(
-                userActionButtonLabel(UserActionReason.MEDIA_PROJECTION_CONSENT),
-                "$featureLabel requires audio cast consent to stream.",
-                PendingIntent.getActivity(
-                    this,
-                    200 + userActionNotificationId(featureId),
-                    Intent(this, MainActivity::class.java).apply {
-                        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                        putExtra(EXTRA_USER_ACTION_FEATURE, featureId)
-                        putExtra(EXTRA_USER_ACTION_REASON, UserActionReason.MEDIA_PROJECTION_CONSENT.name)
-                    },
-                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-                )
-            )
-            UserActionReason.START_FROM_FOREGROUND -> {
-                val targetIntent = if (featureId == MicFeature.ID) {
-                    Intent(this, MicTrampolineActivity::class.java).apply {
-                        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION
-                        putExtra(EXTRA_START_REASON, "notification_action_fg")
-                        putExtra(EXTRA_USER_ACTION_FEATURE, featureId)
-                    }
-                } else {
-                    Intent(this, MainActivity::class.java).apply {
-                        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                        putExtra(EXTRA_USER_ACTION_FEATURE, featureId)
-                        putExtra(EXTRA_USER_ACTION_REASON, UserActionReason.START_FROM_FOREGROUND.name)
-                    }
-                }
-                Triple(
-                    userActionButtonLabel(UserActionReason.START_FROM_FOREGROUND),
-                    "$featureLabel must be started from foreground on Android 16.",
-                    PendingIntent.getActivity(
-                        this,
-                        200 + userActionNotificationId(featureId),
-                        targetIntent,
-                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-                    )
-                )
-            }
-        }
+    private fun buildConsolidatedActionNotification(consolidated: ConsolidatedActionNotification): Notification {
+        val targetIntent = QuickStartActivity.createResolveActionsIntent(
+            context = this,
+            needMic = consolidated.needMicForeground || consolidated.needPermission,
+            needPhoneAudio = consolidated.needMediaProjection,
+            reason = "notification_consolidated_action",
+        )
+        val actionIntent = PendingIntent.getActivity(
+            this,
+            200 + CONSOLIDATED_ACTION_NOTIF_ID,
+            targetIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
 
         return NotificationCompat.Builder(this, ACTION_CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("PhonePeriph: Action needed ($featureLabel)")
-            .setContentText(message)
+            .setContentTitle(consolidated.title)
+            .setContentText(consolidated.text)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setAutoCancel(true)
             .setContentIntent(actionIntent)
-            .addAction(0, actionTitle, actionIntent)
+            .addAction(0, consolidated.buttonLabel, actionIntent)
             .build()
-    }
-
-    private fun userActionNotificationId(featureId: String): Int = when (featureId) {
-        MicFeature.ID -> ACTION_NOTIF_BASE_ID + 1
-        PcAudioFeature.ID -> ACTION_NOTIF_BASE_ID + 2
-        PhoneAudioFeature.ID -> ACTION_NOTIF_BASE_ID + 3
-        else -> ACTION_NOTIF_BASE_ID + 9
     }
 
     private fun buildNotification(contentText: String): Notification {
@@ -1505,20 +1690,10 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        val micBgIntent = PendingIntent.getForegroundService(
+        val startMicIntent = PendingIntent.getActivity(
             this,
             2,
-            createStartMicIntent(this, reason = "notification_bg"),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-
-        val micTrampIntent = PendingIntent.getActivity(
-            this,
-            3,
-            Intent(this, MicTrampolineActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION
-                putExtra(EXTRA_START_REASON, "notification_trampoline")
-            },
+            QuickStartActivity.createEnableMicIntent(this, reason = "notification_start_mic"),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
@@ -1532,10 +1707,7 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
         val phoneAudioConsentIntent = PendingIntent.getActivity(
             this,
             5,
-            Intent(this, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                putExtra(EXTRA_REQUEST_MEDIA_PROJECTION, true)
-            },
+            QuickStartActivity.createCastAudioIntent(this, reason = "notification_cast_audio"),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
@@ -1558,8 +1730,7 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
         if (microphoneFgsActive) {
             builder.addAction(0, "Stop Mic", stopMicIntent)
         } else {
-            builder.addAction(0, "Mic BG", micBgIntent)
-            builder.addAction(0, "Mic Tramp", micTrampIntent)
+            builder.addAction(0, "Start Mic", startMicIntent)
         }
 
         if (mediaProjectionFgsActive) {
@@ -1599,12 +1770,18 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
         private const val ACTION_CHANNEL_ID = "phoneperiph_user_action"
         private const val NOTIFICATION_ID = 1001
         private const val ACTION_NOTIF_BASE_ID = 2000
+        private const val CONSOLIDATED_ACTION_NOTIF_ID = ACTION_NOTIF_BASE_ID + 1
         private const val HEARTBEAT_INTERVAL_MS = 15_000L
+        private const val BUSY_RETRY_INTERVAL_MS = 5_000L
         private const val WIFI_LOCK_TAG = "PhonePeriph:WifiLowLatencyLock"
         private const val WAKE_LOCK_TAG = "PhonePeriph:PartialWakeLock"
         private const val ACTION_TETHER_STATE_CHANGED = "android.net.conn.TETHER_STATE_CHANGED"
         private const val PREFS_NAME = "phoneperiph_service_state"
         private const val KEY_SERVICE_DESIRED = "service_desired"
+        private const val KEY_AUTO_START_ON_BOOT = "auto_start_on_boot"
+        private const val KEY_PAIRED = "quick_start_paired"
+        private const val KEY_MIC_ENABLED = "quick_start_mic_enabled"
+        private const val KEY_PHONE_AUDIO_ENABLED = "quick_start_phone_audio_enabled"
         private const val AUTO_RECOVER_DELAY_MS = 250L
 
         const val ACTION_START = "com.phoneperiph.action.START_LINK_SERVICE"
@@ -1616,6 +1793,7 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
         const val ACTION_STOP_PHONE_AUDIO = "com.phoneperiph.action.STOP_PHONE_AUDIO"
         const val ACTION_RECONNECT_NOW = "com.phoneperiph.action.RECONNECT_NOW"
         const val EXTRA_START_REASON = "start_reason"
+        const val EXTRA_PREWARM_MICROPHONE = "prewarm_microphone"
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
         const val EXTRA_REQUEST_MEDIA_PROJECTION = "request_media_projection"
@@ -1640,16 +1818,66 @@ class LinkService : Service(), MicForegroundController.Host, MediaProjectionFore
             setServiceDesired(context, false)
         }
 
+        fun isAutoStartOnBootEnabled(context: Context): Boolean {
+            return context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_AUTO_START_ON_BOOT, false)
+        }
+
+        fun setAutoStartOnBootEnabled(context: Context, enabled: Boolean) {
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_AUTO_START_ON_BOOT, enabled)
+                .commit()
+        }
+
+        fun saveQuickStartFeatureFlags(
+            context: Context,
+            micEnabled: Boolean,
+            phoneAudioEnabled: Boolean,
+        ) {
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_MIC_ENABLED, micEnabled)
+                .putBoolean(KEY_PHONE_AUDIO_ENABLED, phoneAudioEnabled)
+                .apply()
+        }
+
+        fun savePairedFlag(context: Context, paired: Boolean) {
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_PAIRED, paired)
+                .apply()
+        }
+
+        fun readQuickStartSnapshot(context: Context): QuickStartPrefsSnapshot {
+            val prefs = context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            return QuickStartPrefsSnapshot(
+                paired = prefs.getBoolean(KEY_PAIRED, false),
+                micEnabled = prefs.getBoolean(KEY_MIC_ENABLED, false),
+                phoneAudioEnabled = prefs.getBoolean(KEY_PHONE_AUDIO_ENABLED, false),
+            )
+        }
+
         fun userActionButtonLabel(reason: UserActionReason): String = when (reason) {
             UserActionReason.PERMISSION -> "Grant Permission"
             UserActionReason.MEDIA_PROJECTION_CONSENT -> "Grant Cast Consent"
             UserActionReason.START_FROM_FOREGROUND -> "Start from Foreground"
         }
 
-        fun createStartIntent(context: Context, reason: String = "manual"): Intent {
+        fun createStartIntent(
+            context: Context,
+            reason: String = "manual",
+            prewarmMic: Boolean = false,
+        ): Intent {
             return Intent(context, LinkService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_START_REASON, reason)
+                putExtra(EXTRA_PREWARM_MICROPHONE, prewarmMic)
             }
         }
 
